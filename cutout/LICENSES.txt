@@ -1,3 +1,3 @@
 Files used for cutting an object out of a picture. Everything runs on the device.
-u2netp.onnx: U-2-Net by Xuebin Qin and others, Apache License 2.0, https://github.com/xuebinqin/U-2-Net
-ort*.mjs, ort*.wasm: ONNX Runtime by Microsoft, MIT License, https://github.com/microsoft/onnxruntime
+model.gz (u2netp.onnx): U-2-Net by Xuebin Qin and others, Apache License 2.0, https://github.com/xuebinqin/U-2-Net
+ort.js, engine.gz: ONNX Runtime by Microsoft, MIT License, https://github.com/microsoft/onnxruntime

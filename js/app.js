@@ -8,7 +8,7 @@ import { Wheel } from './wheel.js';
 import * as drive from './sync.js';
 import { SHAPES, isLine, path as shapePath, dash } from './shapes.js';
 import { crop } from './crop.js';
-import { cutout } from './cutout.js';
+import { cutout, getReady } from './cutout.js';
 
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -322,6 +322,7 @@ async function fromFiles() {
 async function addPictures(files) {
   files = files || await pick('image/*', true); const { shrink } = await import('./pdf.js');
   for (const f of files) { const s = await shrink(f), id = await db.putBlob(s.blob); ed.addPicture('image', id, f.name, 340, s.h / s.w); }
+  if (files.length && window.DecompressionStream && !(navigator.connection && navigator.connection.saveData)) setTimeout(() => getReady().catch(() => {}), 800); // so cutting out is ready when it is wanted
 }
 // what can be done with the shape, picture or sticker that is picked
 let held = null;
