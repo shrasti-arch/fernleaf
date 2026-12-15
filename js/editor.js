@@ -157,7 +157,7 @@ export class Editor {
     if (!this.page) return;
     this.on.touch();
     const el = e.target.closest('.item');
-    if (e.target.tagName === 'TEXTAREA' && this.tool === 'text') return;
+    if (e.target.tagName === 'TEXTAREA' && (this.tool === 'text' || (e.target === document.activeElement && (e.pointerType === 'touch' || this.tool === 'move')))) return;
     if (document.activeElement && document.activeElement.matches('textarea,input')) document.activeElement.blur();
     if (this.near) { this.near = null; this.on.select(null); }
     const pen = e.pointerType === 'pen', p = this.at(e);
@@ -185,12 +185,12 @@ export class Editor {
     if (tool === 'move' && el && this.page) {
       const i = this.page.items.find((q) => q.id === el.dataset.id), grip = e.target.closest('.grip');
       if (grip && grip.dataset.do === 'remove') { this.sel = null; this.commit({ items: this.page.items.filter((q) => q !== i) }); return; }
-      this.select(i.id);
-      this.drag = { kind: grip ? grip.dataset.do : 'item', i, n: i, p, c: { x: i.x + i.w / 2, y: i.y + i.h / 2 } };
+      const again = this.sel === i.id; this.select(i.id);
+      this.drag = { kind: grip ? grip.dataset.do : 'item', again, t: e.timeStamp, i, n: i, p, c: { x: i.x + i.w / 2, y: i.y + i.h / 2 } };
       this.drag.undo = () => this.place(i);
       return;
     }
-    if (tool === 'move' || e.button === 1 || fingerMoves) { this.select(null); this.drag = { kind: 'pan', p, v: this.view, touch: e.pointerType === 'touch', far: tool === 'move' || e.button === 1 }; return; }
+    if (tool === 'move' || e.button === 1 || fingerMoves) { this.select(null); this.drag = { kind: 'pan', p, t: e.timeStamp, rest: this.penTime, v: this.view, touch: e.pointerType === 'touch', far: tool === 'move' || e.button === 1 }; return; }
     if (tool === 'text') { this.drag = { kind: 'text', p }; return; }
     if (tool === 'shape') {
       const sw = EDGE[this.width], i = { id: uid(), type: 'shape', ...this.shape, color: this.color, sw, x: round(p.x), y: round(p.y), w: 1, h: 1, r: 0 }, was = this.page.items;
@@ -227,7 +227,7 @@ export class Editor {
         const size = Math.max(g.i.type === 'text' ? g.i.size * 2 : 12, (along ? g.i.w : g.i.h) + d), q = (size - (along ? g.i.w : g.i.h)) / 2, cx = g.c.x + q * (along ? Math.cos(a) : -Math.sin(a)), cy = g.c.y + q * (along ? Math.sin(a) : Math.cos(a)), w = along ? size : g.i.w, h = along ? g.i.h : size;
         g.n = { ...g.i, w: round(w), h: round(h), x: round(cx - w / 2), y: round(cy - h / 2) }; this.place(g.n);
         if (g.i.type === 'text') { delete g.n.auto; const t = this.els.get(g.i.id).querySelector('textarea'); t.parentNode.style.height = '0px'; g.n.h = round(Math.max(g.i.size * 1.3, t.scrollHeight)); g.n.x = g.i.r ? g.n.x : g.i.x; g.n.y = g.i.r ? g.n.y : g.i.y; this.place(g.n); }
-      } else if (g.kind === 'item') { g.n = { ...g.i, x: round(g.i.x + p.x - g.p.x), y: round(g.i.y + p.y - g.p.y) }; this.place(g.n); }
+      } else if (g.kind === 'item') { if (!g.far) { if (Math.hypot(p.sx - g.p.sx, p.sy - g.p.sy) < 6) return; g.far = true; g.p = p; } g.n = { ...g.i, x: round(g.i.x + p.x - g.p.x), y: round(g.i.y + p.y - g.p.y) }; this.place(g.n); }
       else if (g.kind === 'turn') {
         let r = g.i.r + (Math.atan2(p.y - g.c.y, p.x - g.c.x) - Math.atan2(g.p.y - g.c.y, g.p.x - g.c.x)) * 180 / Math.PI;
         r = ((r + 540) % 360) - 180; if (Math.abs(r) < 4) r = 0;
@@ -269,6 +269,10 @@ export class Editor {
       }
       if (g.n && g.n !== g.i) this.commit({ items: this.page.items.map((q) => q === g.i ? g.n : q) });
       if (g.kind === 'text') this.addText(g.p);
+      // a finger tap on words brings up the keyboard there; so does a second tap with the pen or mouse
+      if ((g.kind === 'item' && !g.far || g.kind === 'pan' && g.touch && this.tool !== 'move' && !g.far) && e.timeStamp - g.t < 450 && !this.ink.length && !(g.touch && g.rest > g.t - 1200)) {
+        const t = this.textAt(g.p.x, g.p.y); if (t && (e.pointerType === 'touch' || g.again && t === g.i)) this.edit(t.id, g.p);
+      }
       return;
     }
     if (!l) return;
@@ -287,6 +291,7 @@ export class Editor {
         this.times = null; if (this.liveRaf) { cancelAnimationFrame(this.liveRaf); this.liveRaf = 0; } this.wipe(this.top.getContext('2d'));
         this.rewrite(new Map([[out[0].id, this.without(out[0], out[1])]])); return;
       }
+      if (t && e.pointerType === 'touch') { this.times = null; if (this.liveRaf) { cancelAnimationFrame(this.liveRaf); this.liveRaf = 0; } this.wipe(this.top.getContext('2d')); this.edit(t.id, { x, y }); return; }
       if (t) { this.times = null; if (this.liveRaf) { cancelAnimationFrame(this.liveRaf); this.liveRaf = 0; } this.wipe(this.top.getContext('2d')); this.on.tool('move'); this.select(t.id); return; }
     }
     if (!cancelled || l.p.length > 9) {
@@ -314,7 +319,8 @@ export class Editor {
   write(strokes, text) {
     let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
     for (const s of strokes) for (let i = 0; i < s.p.length; i += 3) { a = Math.min(a, s.p[i]); c = Math.max(c, s.p[i]); b = Math.min(b, s.p[i + 1]); d = Math.max(d, s.p[i + 1]); }
-    const color = strokes[0].c, box = this.box(), mid = (b + d) / 2, keep = this.page.strokes.filter((s) => !strokes.includes(s)), f = this.words(), gap = this.gap;
+    const rows = text.split('\n').length; text = text.replace(/\s*\n\s*/g, ' '); // only Enter starts a new line
+    const color = strokes[0].c, box = this.box(), mid = b + (d - b) / rows / 2, keep = this.page.strokes.filter((s) => !strokes.includes(s)), f = this.words(), gap = this.gap;
     const font = (!f || this.styled ? this.font : f).font, size = !f || this.styled ? this.font.size : f.want || f.size;
     let n, join = false;
     if (f) { // carry on from the last word, wherever this was written
@@ -325,7 +331,7 @@ export class Editor {
         const x = f.x + end + size * 0.25, beside = !gap && !f.r && x + this.wide(text, font, size) <= edge, left = f.x - back;
         n = this.lay({ type: 'text', text, font, size, color, x: beside ? x : left, y: beside ? f.y + f.h - f.size * 0.35 - size * 0.95 : f.y + f.h + Math.max(0, gap.length - 1) * size * 1.3, r: 0, auto: 1, after: f.id, ...(beside ? { back: round(x - left) } : {}) }, true);
       }
-    } else n = this.lay({ type: 'text', text, font, size, color, x: a, y: mid - size * 0.65 * text.split('\n').length, r: 0, auto: 1 });
+    } else n = this.lay({ type: 'text', text, font, size, color, x: a, y: mid - size * 0.65, r: 0, auto: 1 });
     if (!join) n.id = uid();
     this.commit({ strokes: keep, items: join ? this.page.items.map((i) => i === f ? n : i) : this.page.items.concat(n) });
     this.flow = n.id; this.gap = ''; this.styled = false; this.font = { font, size }; if (!join) { const el = this.els.get(n.id); el.classList.add('fresh'); setTimeout(() => el.classList.remove('fresh'), 400); }
@@ -539,16 +545,42 @@ export class Editor {
     this.fresh = id; this.page.items = this.page.items.concat(i); this.renderItems(); this.hintEl.hidden = true;
     this.els.get(id).querySelector('textarea').focus({ preventScroll: true });
   }
+  textAt(x, y) { return [...this.page.items].reverse().find((i) => { if (i.type !== 'text') return false; const [a, b] = local(i, x, y); return a > -6 && a < i.w + 6 && b > -4 && b < i.h + 4; }); }
+  edit(id, p) { // the keyboard, with the cursor where the finger was
+    const i = this.page.items.find((q) => q.id === id), t = this.els.get(id).querySelector('textarea'), k = p ? this.letterAt(i, ...local(i, p.x, p.y)) : i.text.length;
+    this.flow = id; this.gap = ''; if (this.tool === 'move') this.select(id);
+    t.focus({ preventScroll: true }); t.setSelectionRange(k, k);
+  }
+  letterAt(i, x, y) { // the gap between letters nearest to a point
+    const c = this.ruler(i.font, i.size), want = Math.max(0, Math.floor(y / (i.size * 1.3))); let at = 0, row = 0, best = i.text.length;
+    for (const para of i.text.split('\n')) {
+      const ls = wrap(c, para, i.w);
+      for (let n = 0; n < ls.length; n++) {
+        if (row++ === want) { let k = 0, near = Math.abs(x), j = 0; for (const g of split(ls[n])) { j += g.length; const d = Math.abs(c.measureText(ls[n].slice(0, j)).width - x); if (d < near) { near = d; k = j; } } return at + (n < ls.length - 1 && k === ls[n].length ? ls[n].trimEnd().length : k); }
+        at += ls[n].length;
+      }
+      at++;
+    }
+    return best;
+  }
+  above(line) { // keeps the line being typed above the keyboard; 0 when the keyboard has gone
+    const a = document.activeElement, t = a && a.tagName === 'TEXTAREA' && a.closest('.item'), i = t && this.page.items.find((q) => q.id === t.dataset.id);
+    if (!line || !i) { const l = this.lift; this.lift = null; if (l && l.to === this.view) this.setView(l.from); return; }
+    const v = this.view, rows = this.lines(a.value.slice(0, a.selectionStart), i.font, i.size, i.w).n, end = this.stage.getBoundingClientRect().top + v.y + (i.y + Math.min(i.h, (rows + 2) * i.size * 1.3)) * v.z;
+    if (end > line) { const from = this.lift && this.lift.to === v ? this.lift.from : v; this.setView({ ...v, y: v.y - (end - line) }); this.lift = { from, to: this.view }; }
+  }
+  joinLines(id) { const i = this.page.items.find((q) => q.id === id); if (i) { this.rewrite(new Map([[id, i.text.replace(/[ ]*(?<!\n)\n(?!\n)[ ]*/g, ' ')]])); this.on.select(this.sel ? this.page.items.find((q) => q.id === id) : null); } }
   wire(t, id) {
     const find = () => this.page.items.find((i) => i.id === id);
     let before = null;
-    t.addEventListener('focus', () => { before = this.page.items; this.sel = null; this.on.select(find()); });
+    t.addEventListener('focus', () => { before = this.page.items; if (this.tool !== 'move') this.sel = null; t.parentNode.classList.add('editing'); if (this.mark) this.mark.hidden = true; this.on.select(find()); });
     t.addEventListener('input', () => {
       const i = find(); if (!i) return;
-      t.parentNode.style.height = '0px'; const h = Math.max(i.size * 1.3, t.scrollHeight);
-      this.page.items = this.page.items.map((q) => q === i ? { ...i, text: t.value, h: round(h) } : q); this.place(find()); this.on.change();
+      const n = i.auto ? this.lay({ ...i, text: t.value }, true) : { ...i, text: t.value }; this.place(n); t.parentNode.style.height = '0px'; n.h = round(Math.max(n.size * 1.3, t.scrollHeight));
+      this.page.items = this.page.items.map((q) => q === i ? n : q); this.place(n); this.on.change(); this.on.typing();
     });
     t.addEventListener('blur', () => {
+      t.parentNode.classList.remove('editing');
       const i = find(), isNew = this.fresh === id, was = isNew ? before.filter((q) => q.id !== id) : before; this.fresh = null;
       if (!i) return;
       if (i.text.trim()) this.near = id;
