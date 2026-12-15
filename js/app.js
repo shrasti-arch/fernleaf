@@ -8,6 +8,7 @@ import { Wheel } from './wheel.js';
 import * as drive from './sync.js';
 import { SHAPES, isLine, path as shapePath, dash } from './shapes.js';
 import { crop } from './crop.js';
+import { cutout } from './cutout.js';
 
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -252,7 +253,7 @@ async function settings() {
 
 // ---- writing screen
 const ed = new Editor($('#stage'), {
-  change: changed, zoom: (z) => { $('#zoom').textContent = Math.round(z * 100) + '%'; }, touch: () => show(''), spill: () => toast('Some writing is outside this page. It is kept, so choose a bigger size to see it.'), tool: (t) => tool(t), typing: () => keyboard(), full: () => toast('This page is full. Add a new page, or make the words smaller.'),
+  change: changed, zoom: (z) => { $('#zoom').textContent = Math.round(z * 100) + '%'; }, touch: () => show(''), spill: () => toast('Some writing is outside this page. It is kept, so choose a bigger size to see it.'), tool: (t) => tool(t), hold: (i, p) => guard(() => lift(i, p)), typing: () => keyboard(), full: () => toast('This page is full. Add a new page, or make the words smaller.'),
   select: (i) => { fonts(i && i.type === 'text' ? i : null); tools(i); },
   async read(strokes, before, again) {
     try { const t = await read(strokes, localStorage.getItem('lang') || 'en', before); if (!t) toast('That could not be read, so your handwriting is kept.'); return t; }
@@ -329,10 +330,15 @@ function tools(i) {
   b.hidden = !book || !(held || drawing); if (b.hidden) return;
   b.innerHTML = (s && !isLine(s.shape) ? `<span class="seg">${[['none', 'Outline'], ['soft', 'Tinted'], ['solid', 'Filled']].map((f) => `<button data-fill="${f[0]}" aria-pressed="${s.fill === f[0]}">${f[1]}</button>`).join('')}</span>` : '')
     + (drawing && !held ? '<span class="say">Drag on the page to draw</span>' : '')
-    + (held ? (held.type !== 'shape' ? `<button data-act="crop">${svg('<path d="M6 2v12h12M2 6h12v12"/>')}Crop</button>` : '') + '<button data-act="copy">Copy</button><button data-act="front">To front</button><button data-act="back">To back</button>' : '');
+    + (held ? (held.type !== 'shape' ? `<button data-act="crop">${svg('<path d="M6 2v12h12M2 6h12v12"/>')}Crop</button>` : '') + (held.type === 'image' ? `<button data-act="lift">${svg('<circle cx="5.500" cy="5" r="2.500"/><circle cx="5.500" cy="15" r="2.500"/><path d="M7.500 6.500L17 14M7.500 13.500L17 6"/>')}Cut out</button>` : '') + '<button data-act="copy">Copy</button><button data-act="front">To front</button><button data-act="back">To back</button>' : '');
 }
 function shapeBox() {
   $('#shapebox').innerHTML = SHAPES.map(([k, t]) => `<button data-shape="${k}" aria-label="${t}" title="${t}" aria-pressed="${ed.shape.shape === k}"><svg viewBox="-1 -1 30 ${isLine(k) ? 30 : 30}" style="stroke-width:2"><path transform="${isLine(k) ? 'rotate(-35 14 14)' : ''}" d="${isLine(k) ? shapePath(k, 28, 28, 2) : shapePath(k, 28, k === 'cloud' ? 21 : 28, 2)}" stroke-dasharray="${dash(k, 2).join(' ')}"/></svg></button>`).join('');
+}
+async function lift(i, p) { // an object from a picture becomes a sticker, on the page and in the sticker tray
+  if ($('#crop').open) return; const on = ed.page, r = await cutout($('#crop'), await srcOf(i), p); if (!r || ed.page !== on) return;
+  const id = await db.putBlob(r.blob), name = 'Cut-out'; await db.put('stickers', { id: db.uid(), name, blob: id, ratio: r.ratio, updated: Date.now() });
+  ed.addCut(i, id, name, r); soon(); toast('Sticker made. It is also saved under Stickers.');
 }
 let fontFor = null, peek;
 const pt = (px) => Math.round(px * 7.5) / 10;
@@ -433,6 +439,7 @@ $('#itembar').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return; const { fill, act } = b.dataset, i = held;
   if (fill) { ed.shape = { ...ed.shape, fill }; if (i) ed.change(i.id, { fill }); else tools(null); }
   if (act === 'copy') ed.copy(i.id); if (act === 'front') ed.order(i.id, true); if (act === 'back') ed.order(i.id, false);
+  if (act === 'lift') guard(() => lift(i));
   if (act === 'crop') guard(async () => { const r = await crop($('#crop'), await srcOf(i), i.crop); if (r && ed.page && ed.page.items.some((q) => q.id === i.id)) ed.cropTo(i.id, r); });
 };
 $('#imagebox').innerHTML = '<button data-from="photos">Photos</button><button data-from="files">Files</button>';

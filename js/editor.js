@@ -170,7 +170,7 @@ export class Editor {
     } else if (e.pointerType === 'touch') {
       if (this.penTime > e.timeStamp - 600 || (this.penSeen && Math.max(e.width, e.height) > 60)) return;
       this.fingers.set(e.pointerId, p);
-      if (this.fingers.size === 2) {
+      if (this.fingers.size === 2) { this.unhold();
         if (this.live) { this.live = null; this.unrub(); sound.level(0); this.paintLive(); }
         if (this.drag && this.drag.undo) this.drag.undo();
         this.drag = null; this.pinch = this.span(); this.moved = true; return;
@@ -187,10 +187,10 @@ export class Editor {
       if (grip && grip.dataset.do === 'remove') { this.sel = null; this.commit({ items: this.page.items.filter((q) => q !== i) }); return; }
       const again = this.sel === i.id; this.select(i.id);
       this.drag = { kind: grip ? grip.dataset.do : 'item', again, t: e.timeStamp, i, n: i, p, c: { x: i.x + i.w / 2, y: i.y + i.h / 2 } };
-      this.drag.undo = () => this.place(i);
+      this.drag.undo = () => this.place(i); if (!grip) this.hold(p);
       return;
     }
-    if (tool === 'move' || e.button === 1 || fingerMoves) { this.select(null); this.drag = { kind: 'pan', p, t: e.timeStamp, rest: this.penTime, v: this.view, touch: e.pointerType === 'touch', far: tool === 'move' || e.button === 1 }; return; }
+    if (tool === 'move' || e.button === 1 || fingerMoves) { this.select(null); this.drag = { kind: 'pan', p, t: e.timeStamp, rest: this.penTime, v: this.view, touch: e.pointerType === 'touch', far: tool === 'move' || e.button === 1 }; if (e.button !== 1) this.hold(p); return; }
     if (tool === 'text') { this.drag = { kind: 'text', p }; return; }
     if (tool === 'shape') {
       const sw = EDGE[this.width], i = { id: uid(), type: 'shape', ...this.shape, color: this.color, sw, x: round(p.x), y: round(p.y), w: 1, h: 1, r: 0 }, was = this.page.items;
@@ -216,7 +216,7 @@ export class Editor {
       this.setView({ x: n.x - (o.x - o.v.x) * z / o.v.z, y: n.y - (o.y - o.v.y) * z / o.v.z, z }); return;
     }
     if (e.pointerId !== this.id) return;
-    const g = this.drag, p = this.at(e);
+    const g = this.drag, p = this.at(e); if (this.held && Math.hypot(p.sx - this.held.p.sx, p.sy - this.held.p.sy) > 8) this.unhold();
     if (g) {
       if (g.kind === 'pan') {
         if (!g.far) { if (Math.hypot(p.sx - g.p.sx, p.sy - g.p.sy) < 8) return; g.far = true; g.p = p; }
@@ -254,7 +254,7 @@ export class Editor {
     if (this.live.p) this.paintLive();
   }
   up(e, cancelled) {
-    if (e.pointerType === 'pen') this.penTime = e.timeStamp;
+    this.unhold(); if (e.pointerType === 'pen') this.penTime = e.timeStamp;
     this.fingers.delete(e.pointerId);
     if (this.pinch) { if (!this.fingers.size) this.pinch = null; return; }
     if (e.pointerId !== this.id) return;
@@ -544,6 +544,17 @@ export class Editor {
     const i = { id, type: 'text', text: '', font: f.font, size: f.size, color: this.color, x: round(p.x), y: round(p.y - f.size * 0.65), w, h: round(f.size * 1.3), r: 0 };
     this.fresh = id; this.page.items = this.page.items.concat(i); this.renderItems(); this.hintEl.hidden = true;
     this.els.get(id).querySelector('textarea').focus({ preventScroll: true });
+  }
+  hold(p) { // keeping a finger or pen on a picture lifts the object there
+    this.unhold(); const i = [...this.page.items].reverse().find((q) => { const [a, b] = local(q, p.x, p.y); return a >= 0 && a <= q.w && b >= 0 && b <= q.h; }); if (!i || i.type !== 'image') return;
+    const t = setTimeout(() => { this.held = null; if (this.drag && this.drag.undo) this.drag.undo(); this.drag = null; this.id = null; this.fingers.clear(); const [a, b] = local(i, p.x, p.y), c = i.crop || { x: 0, y: 0, w: 1, h: 1 }; this.on.hold(i, [c.x + a / i.w * c.w, c.y + b / i.h * c.h]); }, 520);
+    this.held = { p, t };
+  }
+  unhold() { if (this.held) clearTimeout(this.held.t); this.held = null; }
+  addCut(i, src, name, r) { // the lifted object, just beside where it was in the picture
+    const c = i.crop || { x: 0, y: 0, w: 1, h: 1 }, W = i.w / c.w, H = i.h / c.h, a = i.r * Math.PI / 180, dx = (r.x - c.x - c.w / 2) * W, dy = (r.y - c.y - c.h / 2) * H, w = Math.max(40, r.w * W), h = w * r.ratio, id = uid();
+    const cx = i.x + i.w / 2 + dx * Math.cos(a) - dy * Math.sin(a) + 26, cy = i.y + i.h / 2 + dx * Math.sin(a) + dy * Math.cos(a) + 26;
+    this.sel = id; this.commit({ items: this.page.items.concat({ id, type: 'image', src, name, x: round(cx - w / 2), y: round(cy - h / 2), w: round(w), h: round(h), r: i.r }) }); this.on.tool('move'); this.select(id);
   }
   textAt(x, y) { return [...this.page.items].reverse().find((i) => { if (i.type !== 'text') return false; const [a, b] = local(i, x, y); return a > -6 && a < i.w + 6 && b > -4 && b < i.h + 4; }); }
   edit(id, p) { // the keyboard, with the cursor where the finger was
