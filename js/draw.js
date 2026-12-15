@@ -1,5 +1,7 @@
 import { getStroke } from '../vendor/perfect-freehand.js';
 import { pageBox } from './data.js';
+import { path as shapePath, dash, isLine } from './shapes.js';
+import { clipCanvas } from './crop.js';
 
 // A stroke is { t: tool, c: colour, k: thickness, s: 1 if drawn with a real stylus, p: [x, y, pressure, ...] }
 const shapes = new WeakMap(), grains = new Map();
@@ -94,7 +96,14 @@ export async function drawItems(ctx, items, srcOf) {
       ctx.font = i.size + 'px ' + f + ', Kalam, sans-serif'; ctx.fillStyle = i.color; ctx.textBaseline = 'alphabetic';
       const lh = i.size * 1.3, m = ctx.measureText('Hg'), up = m.fontBoundingBoxAscent || i.size * 0.9, dn = m.fontBoundingBoxDescent || i.size * 0.3;
       wrap(ctx, i.text, i.w).forEach((t, n) => ctx.fillText(t, 0, n * lh + (lh - up - dn) / 2 + up));
-    } else { const im = await load(await srcOf(i)); if (im) ctx.drawImage(im, 0, 0, i.w, i.h); }
+    } else if (i.type === 'shape') {
+      const p = new Path2D(shapePath(i.shape, i.w, i.h, i.sw)); ctx.fillStyle = ctx.strokeStyle = i.color; ctx.lineWidth = i.sw; ctx.lineCap = ctx.lineJoin = 'round'; ctx.setLineDash(dash(i.shape, i.sw));
+      if (!isLine(i.shape) && i.fill !== 'none') { ctx.globalAlpha = i.fill === 'soft' ? 0.24 : 1; ctx.fill(p); ctx.globalAlpha = 1; }
+      ctx.stroke(p);
+    } else {
+      const im = await load(await srcOf(i)), c = i.crop;
+      if (im) { clipCanvas(ctx, c, i.w, i.h); if (c) { const W = im.naturalWidth, H = im.naturalHeight; ctx.drawImage(im, c.x * W, c.y * H, c.w * W, c.h * H, 0, 0, i.w, i.h); } else ctx.drawImage(im, 0, 0, i.w, i.h); }
+    }
     ctx.restore();
   }
 }

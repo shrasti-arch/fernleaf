@@ -1,11 +1,13 @@
 import * as db from './db.js';
-import { INKS, SIZES, PAPERS, STICKERS, STICKER_SETS, COVER_STICKERS, FONTS, POINTS, COVERS, KINDS } from './data.js';
+import { THICK, EDGE, INKS, SIZES, PAPERS, STICKERS, STICKER_SETS, COVER_STICKERS, FONTS, POINTS, COVERS, KINDS } from './data.js';
 import { Editor, srcOf } from './editor.js';
 import * as sound from './sound.js';
 import * as type from './fonts.js';
 import { read, LANGS } from './read.js';
 import { Wheel } from './wheel.js';
 import * as drive from './sync.js';
+import { SHAPES, isLine, path as shapePath, dash } from './shapes.js';
+import { crop } from './crop.js';
 
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -28,6 +30,7 @@ const TOOLS = [['move', 'Move and select', '<path d="M6 4l5.5 16 2.7-6.3L20.5 11
   ['script', 'Handwriting to text', '<path d="M3 20L8 7l5 13M4.8 16h6.4"/><path d="M15 22l1.2-4.2 5.6-5.6 2.8 2.8-5.6 5.6z"/><path class="tint" d="M3 23.5h9V25H3z"/>'],
   ['eraser', 'Eraser', '<path d="M4 16L14.5 5.5l7 7L12 22H8.500z"/><path d="M9 11l7 7M8.5 22H22"/>'],
   ['text', 'Text', '<path d="M5 8V5h16v3M13 5v16M10 21h6"/>'],
+  ['shape', 'Shapes', '<rect x="3.5" y="3.5" width="12" height="12" rx="1.5"/><circle cx="16.5" cy="16.5" r="6"/>'],
   ['image', 'Add a picture', '<rect x="3.5" y="5" width="19" height="16" rx="3"/><path d="M4 18l5.5-5.5 4.5 4.5 3-3 5 4.5"/><circle cx="16.5" cy="10" r="1.7"/>'],
   ['stickers', 'Stickers', '<path d="M14 22.5H7.500a4 4 0 0 1-4-4v-11a4 4 0 0 1 4-4h11a4 4 0 0 1 4 4V14z"/><path d="M14 22.5V18a4 4 0 0 1 4-4h4.5"/>']];
 
@@ -250,7 +253,7 @@ async function settings() {
 // ---- writing screen
 const ed = new Editor($('#stage'), {
   change: changed, zoom: (z) => { $('#zoom').textContent = Math.round(z * 100) + '%'; }, touch: () => show(''), spill: () => toast('Some writing is outside this page. It is kept, so choose a bigger size to see it.'), tool: (t) => tool(t),
-  select: (i) => fonts(i && i.type === 'text' ? i : null),
+  select: (i) => { fonts(i && i.type === 'text' ? i : null); tools(i); },
   async read(strokes, before, again) {
     try { const t = await read(strokes, localStorage.getItem('lang') || 'en', before); if (!t) toast('That could not be read, so your handwriting is kept.'); return t; }
     catch (e) { toast(navigator.onLine ? 'The handwriting reader did not answer. Your handwriting is kept.' : 'This needs internet. Your handwriting is kept.', 'Try again', again); return ''; }
@@ -260,7 +263,7 @@ const ink = () => ed.color;
 let wheel, big, recent = JSON.parse(localStorage.getItem('recent') || 'null') || INKS.slice();
 function rail() {
   $('#rail').innerHTML = `<div class="tools">${TOOLS.map((t) => `<button class="tool" data-tool="${t[0]}" aria-label="${t[1]}" title="${t[1]}">${svg(t[2], 26)}</button>`).join('')}</div><hr>
-  <div class="inkrow"><div class="widths">${[['Thin', 5], ['Medium', 10], ['Thick', 17]].map((w, i) => `<button data-width="${i}" aria-label="${w[0]}"><i style="width:${w[1]}px;height:${w[1]}px"></i></button>`).join('')}</div><hr>
+  <div class="inkrow"><div class="widths">${THICK.map((w, i) => `<button data-width="${i}" aria-label="${w[1]}" title="${w[1]}"><i style="width:${w[2]}px;height:${w[2]}px"></i></button>`).join('')}</div><hr>
   <div id="wheel"></div><div class="inks"></div></div><hr class="wide">
   <button id="side">${svg(I.side)}<span></span></button>`;
   wheel = new Wheel($('#wheel'), 96, paintWith);
@@ -294,15 +297,17 @@ function marks() {
   $('#side span').textContent = document.body.dataset.side === 'right' ? 'To left' : 'To right';
 }
 // each pen remembers its own colour and thickness
-const pens = JSON.parse(localStorage.getItem('pens') || '{}'), start = { highlighter: ['#D2A748', 1], brush: ['#A9553F', 1], marker: ['#4F7384', 1], round: ['#33383A', 1] };
-const remember = () => { pens[ed.tool] = [ed.color, ed.width]; localStorage.setItem('pens', JSON.stringify(pens)); };
+const pens = JSON.parse(localStorage.getItem('pens2') || 'null') || Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem('pens') || '{}')).map(([t, p]) => [t, [p[0], ['highlighter', 'brush', 'marker'].includes(t) ? [2, 3, 4][p[1]] : 1]]));
+const start = { highlighter: ['#D2A748', 3], brush: ['#A9553F', 2], marker: ['#4F7384', 2], round: ['#33383A', 2], shape: ['#2F4A3A', 2] };
+const remember = () => { pens[ed.tool] = [ed.color, ed.width]; localStorage.setItem('pens2', JSON.stringify(pens)); };
 function tool(t, keep) {
   if (t === 'image') return /Android/i.test(navigator.userAgent) ? show(open === 'image' ? '' : 'image') : guard(() => addPictures());
   if (t === 'script' && localStorage.getItem('reader') !== 'yes') return askReader();
   if (t === 'stickers') return show(open === 'stickers' ? '' : 'stickers');
+  if (t === 'shape' && ed.tool === 'shape') return show(open === 'shape' ? '' : 'shape');
   ed.setTool(t); const p = pens[t] || start[t] || (t === 'move' || t === 'eraser' ? null : ['#2F4A3A', 1]);
   if (p) [ed.color, ed.width] = p; if (keep) ed.color = keep;
-  show(''); fonts(null); marks();
+  show(t === 'shape' ? 'shape' : ''); fonts(null); tools(null); marks();
 }
 function askReader() {
   const d = $('#menu'); d.innerHTML = `<form method="dialog" class="ask"><h2>Handwriting to text</h2><p>Write in your own handwriting. When you pause, it turns into the font you picked.</p><p>To read it, Fernleaf sends what you write with this pen to Google, so it needs internet. Use the other pens for anything confidential.</p><div class="foot"><button class="ghost">Not now</button><button class="solid" id="allow">Turn on</button></div></form>`;
@@ -316,6 +321,18 @@ async function fromFiles() {
 async function addPictures(files) {
   files = files || await pick('image/*', true); const { shrink } = await import('./pdf.js');
   for (const f of files) { const s = await shrink(f), id = await db.putBlob(s.blob); ed.addPicture('image', id, f.name, 340, s.h / s.w); }
+}
+// what can be done with the shape, picture or sticker that is picked
+let held = null;
+function tools(i) {
+  held = i && i.type !== 'text' ? i : null; const b = $('#itembar'), drawing = ed.tool === 'shape', s = held && held.type === 'shape' ? held : !held && drawing ? ed.shape : null;
+  b.hidden = !book || !(held || drawing); if (b.hidden) return;
+  b.innerHTML = (s && !isLine(s.shape) ? `<span class="seg">${[['none', 'Outline'], ['soft', 'Tinted'], ['solid', 'Filled']].map((f) => `<button data-fill="${f[0]}" aria-pressed="${s.fill === f[0]}">${f[1]}</button>`).join('')}</span>` : '')
+    + (drawing && !held ? '<span class="say">Drag on the page to draw</span>' : '')
+    + (held ? (held.type !== 'shape' ? `<button data-act="crop">${svg('<path d="M6 2v12h12M2 6h12v12"/>')}Crop</button>` : '') + '<button data-act="copy">Copy</button><button data-act="front">To front</button><button data-act="back">To back</button>' : '');
+}
+function shapeBox() {
+  $('#shapebox').innerHTML = SHAPES.map(([k, t]) => `<button data-shape="${k}" aria-label="${t}" title="${t}" aria-pressed="${ed.shape.shape === k}"><svg viewBox="-1 -1 30 ${isLine(k) ? 30 : 30}" style="stroke-width:2"><path transform="${isLine(k) ? 'rotate(-35 14 14)' : ''}" d="${isLine(k) ? shapePath(k, 28, 28, 2) : shapePath(k, 28, k === 'cloud' ? 21 : 28, 2)}" stroke-dasharray="${dash(k, 2).join(' ')}"/></svg></button>`).join('');
 }
 let fontFor = null, peek;
 const pt = (px) => Math.round(px * 7.5) / 10;
@@ -349,10 +366,10 @@ async function fontList() {
 }
 async function show(name) {
   if (open === name && !name) return;
-  open = name; for (const n of ['font', 'size', 'image']) $('#' + n + 'box').hidden = name !== n;
+  open = name; for (const n of ['font', 'size', 'image', 'shape']) $('#' + n + 'box').hidden = name !== n;
   $('#colour').hidden = name !== 'colour'; $('#pagebox').hidden = name !== 'page'; $('#tray').hidden = name !== 'stickers'; $('#pdfbox').hidden = name !== 'pdf'; $('#pagesbox').hidden = name !== 'pages';
   $$('[data-open]').forEach((b) => b.setAttribute('aria-expanded', b.dataset.open === name)); marks();
-  if (name === 'page') pageBoxUI(); if (name === 'font') await fontList(); if (name === 'size') sizeList(); if (name === 'stickers') await tray();
+  if (name === 'page') pageBoxUI(); if (name === 'font') await fontList(); if (name === 'size') sizeList(); if (name === 'shape') shapeBox(); if (name === 'stickers') await tray();
 }
 let set = 'all';
 async function tray() {
@@ -387,10 +404,10 @@ async function savePdf(which) { show(''); await flush(); busy('Making your PDF')
 async function route() {
   await flush(); const id = location.hash.slice(1); dirty.clear(); show('');
   const b = id && await db.get('notebooks', id);
-  if (!b || b.deleted) { book = null; ed.page = null; document.body.dataset.view = 'shelf'; $('#fonts').hidden = true; if (id) history.replaceState(null, '', location.pathname); document.title = 'Fernleaf'; await shelf(); if (state === 'done') soon(800); return; }
+  if (!b || b.deleted) { book = null; ed.page = null; document.body.dataset.view = 'shelf'; $('#fonts').hidden = $('#itembar').hidden = true; if (id) history.replaceState(null, '', location.pathname); document.title = 'Fernleaf'; await shelf(); if (state === 'done') soon(800); return; }
   book = b; const got = new Map((await db.pagesOf(id)).map((p) => [p.id, p]));
   pages = b.pages.map((x) => got.get(x)).filter((p) => p && !p.deleted); if (!pages.length) { const p = blank(b); pages = [p]; b.pages = [p.id]; await db.put('pages', p); }
-  document.body.dataset.view = 'page'; document.title = b.name + ' · Fernleaf'; $('#title').textContent = b.name; marks(); ed.measure(); await turn(b.at || 0); if (ed.tool === 'text') fonts(null);
+  document.body.dataset.view = 'page'; document.title = b.name + ' · Fernleaf'; $('#title').textContent = b.name; marks(); ed.measure(); await turn(b.at || 0); tools(null); if (ed.tool === 'text') fonts(null);
 }
 
 // ---- wiring
@@ -406,12 +423,19 @@ $('#sound').onclick = () => { sound.setOn(!sound.on); soundIcon(); toast(sound.o
 $('#count').onclick = () => ed.fit(); $('#prev').onclick = () => turn(index - 1); $('#next').onclick = () => turn(index + 1); $('#addpage').onclick = () => guard(addPage); $('#droppage').onclick = () => guard(dropPage);
 $('#bar').addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) { if (b.dataset.open === 'pdf' && pages.length === 1) guard(() => savePdf('all')); else show(open === b.dataset.open ? '' : b.dataset.open); } });
 $('#pdfbox').onclick = (e) => { const b = e.target.closest('button'); if (b) guard(() => savePdf(b.dataset.pdf)); };
+$('#shapebox').onclick = (e) => { const b = e.target.closest('button'); if (b) { ed.shape = { ...ed.shape, shape: b.dataset.shape }; show(''); tools(null); } };
+$('#itembar').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return; const { fill, act } = b.dataset, i = held;
+  if (fill) { ed.shape = { ...ed.shape, fill }; if (i) ed.change(i.id, { fill }); else tools(null); }
+  if (act === 'copy') ed.copy(i.id); if (act === 'front') ed.order(i.id, true); if (act === 'back') ed.order(i.id, false);
+  if (act === 'crop') guard(async () => { const r = await crop($('#crop'), await srcOf(i), i.crop); if (r && ed.page && ed.page.items.some((q) => q.id === i.id)) ed.cropTo(i.id, r); });
+};
 $('#imagebox').innerHTML = '<button data-from="photos">Photos</button><button data-from="files">Files</button>';
 $('#imagebox').onclick = (e) => { const b = e.target.closest('button'); if (b) { show(''); guard(async () => addPictures(b.dataset.from === 'files' ? await fromFiles() : null)); } };
 $('#rail').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return; const s = b.dataset;
   if (s.tool) tool(s.tool);
-  if (s.width) { ed.width = +s.width; remember(); marks(); }
+  if (s.width) { ed.width = +s.width; if (held && held.type === 'shape') ed.change(held.id, { sw: EDGE[ed.width] }); if (ed.tool !== 'move') remember(); marks(); }
   if (s.ink) paintWith(s.ink, true);
   if ('more' in s) show(open === 'colour' ? '' : 'colour');
   if (b.id === 'side') { document.body.dataset.side = document.body.dataset.side === 'right' ? 'left' : 'right'; localStorage.setItem('side', document.body.dataset.side); marks(); if (!ed.moved) ed.fit(); }
@@ -458,5 +482,10 @@ addEventListener('keydown', (e) => {
 addEventListener('paste', (e) => { const f = book && !e.target.matches('textarea,input') && [...(e.clipboardData ? e.clipboardData.files : [])].find((x) => x.type.startsWith('image/')); if (f) guard(async () => { const { shrink } = await import('./pdf.js'), s = await shrink(f); ed.addPicture('image', await db.putBlob(s.blob), 'Pasted picture', 340, s.h / s.w); }); });
 addEventListener('hashchange', () => guard(route)); document.addEventListener('gesturestart', (e) => e.preventDefault());
 begin();
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => { if (!r) return; const look = () => { if (!document.hidden) r.update().catch(() => {}); }; document.addEventListener('visibilitychange', look); setInterval(look, 1800000); }).catch(() => {});
+  // a newer Fernleaf has been saved on this device: offer it, and stay until it is taken
+  if (had) navigator.serviceWorker.addEventListener('controllerchange', () => { toast('A new version of Fernleaf is ready', 'Update now', async () => { if (document.activeElement) document.activeElement.blur(); await flush(); location.reload(); }); clearTimeout(toastTimer); });
+}
 window.fernleaf = { ed, flush, pages: () => pages };
