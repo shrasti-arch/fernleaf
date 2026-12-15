@@ -22,7 +22,7 @@ h1,h2,h3,p{margin:0}
 .icon,.pill,.solid,.ghost{height:46px;border-radius:16px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:500;white-space:nowrap;transition:transform .15s}
 .icon:active,.pill:active,.solid:active,.ghost:active,.tool:active{transform:scale(.94)}
 .icon{width:46px;background:var(--card);color:var(--forest)}.icon.flat{background:none;width:44px;height:44px;margin-right:-10px}
-.pill{background:var(--card);padding:0 16px}.solid{background:var(--forest);color:var(--card);padding:0 20px}.ghost{border:1.5px solid var(--line);color:var(--forest);padding:0 18px}#import{gap:.3em}.ghost.small{height:44px;font-size:14px;padding:0 14px 0 10px;gap:4px}.danger{border-color:#A04E39;color:#A04E39}
+.pill{background:var(--card);padding:0 16px}.solid{background:var(--forest);color:var(--card);padding:0 20px}.ghost{border:1.5px solid var(--line);color:var(--forest);padding:0 18px}#import{gap:.3em}.ghost.small{height:44px;font-size:14px;padding:0 14px 0 10px;gap:4px}#cloud{width:auto;min-width:46px;gap:6px}#cloud span{padding-right:14px;font-size:15px}#cloud:has(span){padding-left:13px}#cloud[data-state=busy] svg{animation:turn 1.2s linear infinite}@keyframes turn{to{transform:rotate(360deg)}}.danger{border-color:#A04E39;color:#A04E39}
 .quiet{color:var(--soft);font-size:15px}
 
 #shelf,#write{display:none}
@@ -111,7 +111,7 @@ dialog{border:0;padding:0;color:inherit;background:var(--card);border-radius:30p
 @media (max-width:860px){#sizename{display:none}#bar .pill{width:46px;padding:0}}
 @media (max-width:760px){#form[open]{display:block}.preview{display:none}.row{flex-wrap:wrap}dialog form{padding:24px 20px}}
 @media (max-width:699px){
-#shelf h1{font-size:32px}#import span,#sound{display:none!important}#bar .icon,#bar .pill,#bar .solid,.pager{flex-shrink:0}.covers{flex-wrap:nowrap;gap:6px}.covers button{flex:1 1 0;min-width:0}#shelf h1 img{width:38px}.search{order:5;flex:1 1 100%}#books{grid-template-columns:1fr 1fr}
+#shelf h1{font-size:31px}#shelf h1 img,#cloud span{display:none}#cloud:has(span){padding:0;background:var(--forest);color:var(--card)}#import span,#sound{display:none!important}#bar .icon,#bar .pill,#bar .solid,.pager{flex-shrink:0}.covers{flex-wrap:nowrap;gap:6px}.covers button{flex:1 1 0;min-width:0}#shelf h1 img{width:38px}.search{order:5;flex:1 1 100%}#books{grid-template-columns:1fr 1fr}
 #bar{left:calc(10px + var(--l));right:calc(10px + var(--r));top:calc(10px + var(--t));gap:6px}#bar>div{gap:6px}#bar>div:first-child{flex:0 0 auto}#title{display:none}#redo{display:none!important}#bar .icon,#bar .pill,#bar .solid{width:44px;height:44px;border-radius:15px}.pager{height:44px}.pager button{width:30px;height:44px}.pager>span{min-width:34px;font-size:14px}.pager svg{width:18px}
 #rail,[data-side=right] #rail{top:auto;bottom:0;left:0;right:0;width:auto;border-radius:24px 24px 0 0;padding:8px 10px calc(8px + var(--b));gap:4px;max-height:none;overflow:visible}#rail hr,#side{display:none}.tools{display:flex;overflow-x:auto;scrollbar-width:none;justify-content:space-between;gap:2px}.tool{flex-shrink:0}.inkrow{flex-direction:row;overflow-x:auto;scrollbar-width:none;gap:6px}.widths,.inks{display:flex}.widths button,.inks button,.inks label{width:40px;height:44px;flex-shrink:0}
 #pagebox{left:12px;right:12px;width:auto;margin:0;top:calc(64px + var(--t))}#pdfbox{right:10px;top:calc(64px + var(--t))}#pagesbox{top:calc(64px + var(--t));margin-left:-120px}

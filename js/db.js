@@ -2,10 +2,11 @@
 // and deletions are kept as marks, so a later sync can merge devices safely.
 let dbp;
 const open = () => dbp || (dbp = new Promise((ok, no) => {
-  const r = indexedDB.open('fernleaf', 2);
+  const r = indexedDB.open('fernleaf', 3);
   r.onupgradeneeded = (e) => {
     const d = r.result;
     if (e.oldVersion < 2) d.createObjectStore('fonts', { keyPath: 'id' });
+    if (e.oldVersion < 3) d.createObjectStore('sync', { keyPath: 'id' });
     if (e.oldVersion > 0) return;
     d.createObjectStore('notebooks', { keyPath: 'id' });
     d.createObjectStore('pages', { keyPath: 'id' }).createIndex('nb', 'nb');
@@ -28,6 +29,8 @@ export const get = (s, id) => run(s, 'readonly', (o) => o.get(id));
 export const all = (s) => run(s, 'readonly', (o) => o.getAll());
 export const put = (s, v) => run(s, 'readwrite', (o) => o.put(v));
 export const del = (s, id) => run(s, 'readwrite', (o) => o.delete(id));
+export const keys = (s) => run(s, 'readonly', (o) => o.getAllKeys());
+export const clear = (s) => run(s, 'readwrite', (o) => o.clear());
 export const pagesOf = (nb) => run('pages', 'readonly', (o) => o.index('nb').getAll(nb));
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 // Safari can fail to store Blobs in some modes, so bytes are stored with their type.

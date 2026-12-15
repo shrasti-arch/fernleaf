@@ -5,6 +5,7 @@ import { pageBox } from './data.js';
 const shapes = new WeakMap(), grains = new Map();
 const FLAT = { marker: [8, 0.92], highlighter: [22, 0.38] };
 const FREE = {
+  round: { size: 5.6, thinning: 0.14, smoothing: 0.72, streamline: 0.46 }, // bullet tip: even, solid and slightly inky at the ends
   pen: { size: 4.6, thinning: 0.62, smoothing: 0.6, streamline: 0.42 },
   brush: { size: 18, thinning: 0.78, smoothing: 0.7, streamline: 0.5, start: { taper: 14 }, end: { taper: 34 } },
   pencil: { size: 2.9, thinning: 0.35, smoothing: 0.4, streamline: 0.34 },
@@ -16,7 +17,7 @@ export function bounds(s) {
   if (g) return g.box;
   let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
   for (let i = 0; i < s.p.length; i += 3) { a = Math.min(a, s.p[i]); b = Math.min(b, s.p[i + 1]); c = Math.max(c, s.p[i]); d = Math.max(d, s.p[i + 1]); }
-  const r = (FLAT[s.t] ? FLAT[s.t][0] : FREE[s.t].size) * s.k / 2 + 2;
+  const r = (FLAT[s.t] ? FLAT[s.t][0] : (FREE[s.t] || FREE.pen).size) * s.k / 2 + 2;
   return { x: a - r, y: b - r, w: c - a + 2 * r, h: d - b + 2 * r };
 }
 function shape(s, live) {
@@ -28,7 +29,7 @@ function shape(s, live) {
     for (let i = 1; i < pts.length - 1; i++) path.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2);
     if (pts.length > 1) path.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
   } else {
-    const o = FREE[s.t], out = getStroke(pts, { ...o, size: o.size * s.k, simulatePressure: !s.s, last: !live });
+    const o = FREE[s.t] || FREE.pen, out = getStroke(pts, { ...o, size: o.size * s.k, simulatePressure: !s.s, last: !live });
     if (out.length) {
       const n = out.length;
       path.moveTo((out[n - 1][0] + out[0][0]) / 2, (out[n - 1][1] + out[0][1]) / 2);
@@ -59,7 +60,12 @@ export function drawStroke(ctx, s, live) {
     ctx.globalAlpha = f[1]; ctx.strokeStyle = s.c; ctx.lineWidth = f[0] * s.k; ctx.lineJoin = 'round';
     ctx.lineCap = s.t === 'highlighter' && s.p.length > 3 ? 'butt' : 'round';
     ctx.stroke(g.path);
-  } else { ctx.fillStyle = s.t === 'pencil' ? grain(ctx, s.c) : s.c; ctx.fill(g.path); }
+  } else { ctx.fillStyle = s.t === 'pencil' ? grain(ctx, s.c) : s.c; ctx.fill(g.path);
+    if (s.t === 'round') { // ink gathers where a marker rests on the paper
+      const n = s.p.length, r = FREE.round.size * s.k * 0.46; ctx.globalAlpha = 0.16; ctx.globalCompositeOperation = 'multiply';
+      for (const i of live || n < 4 ? [0] : [0, n - 3]) { ctx.beginPath(); ctx.arc(s.p[i], s.p[i + 1], r, 0, 7); ctx.fill(); }
+    }
+  }
   ctx.restore();
 }
 

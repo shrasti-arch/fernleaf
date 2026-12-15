@@ -40,6 +40,8 @@ export class Editor {
     if (this.page !== page) return;
     this.renderItems(); this.fit();
   }
+  async swap(page) { const v = this.view; await this.load(page); this.moved = true; this.setView(v); } // same place, newer contents
+  busy() { return !!(this.live || this.drag || this.pinch || this.ink.length || (document.activeElement && document.activeElement.tagName === 'TEXTAREA')); }
   box() { const b = this.page && pageBox(this.page); return b && { x: this.page.ox || 0, y: this.page.oy || 0, ...b }; }
   paper() {
     const p = this.page, b = this.box(), v = this.view, s = this.sheet.style;

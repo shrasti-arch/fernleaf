@@ -6,7 +6,7 @@ const faces = (t) => [...t.matchAll(/(?:\/\*\s*([\w-]+)\s*\*\/\s*)?@font-face\s*
 const use = async (name, f) => { const x = new FontFace(name, f.data, f.range ? { unicodeRange: f.range } : {}); await x.load(); document.fonts.add(x); };
 let mine = [];
 export const added = () => mine.map((f) => f.name);
-export async function start() { mine = (await db.all('fonts')).sort((a, b) => a.name.localeCompare(b.name)); await Promise.all(mine.flatMap((f) => f.faces.map((x) => use(f.name, x).catch(() => {})))); }
+export async function start() { mine = (await db.all('fonts')).filter((f) => !f.gone).sort((a, b) => a.name.localeCompare(b.name)); await Promise.all(mine.flatMap((f) => f.faces.map((x) => use(f.name, x).catch(() => {})))); }
 let names;
 export const google = async () => names || (names = await (await fetch('fonts/google.json')).json());
 export async function add(full) {
@@ -19,7 +19,7 @@ export async function add(full) {
   await db.put('fonts', rec); mine = mine.filter((f) => f.name !== name).concat(rec).sort((a, b) => a.name.localeCompare(b.name));
   return name;
 }
-export async function forget(name) { await db.del('fonts', name); mine = mine.filter((f) => f.name !== name); }
+export async function forget(name) { await db.put('fonts', { id: name, name, gone: true, updated: Date.now() }); mine = mine.filter((f) => f.name !== name); }
 // a tiny download with only the letters of the name, to show each font in its own style
 const seen = new Map();
 export function preview(full) {

@@ -5,6 +5,7 @@ import * as sound from './sound.js';
 import * as type from './fonts.js';
 import { read, LANGS } from './read.js';
 import { Wheel } from './wheel.js';
+import * as drive from './sync.js';
 
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -20,7 +21,8 @@ const I = {
 const TOOLS = [['move', 'Move and select', '<path d="M6 4l5.5 16 2.7-6.3L20.5 11z"/>'],
   ['pen', 'Fountain pen', '<path d="M5 21l2-8 8-8 6 6-8 8z"/><path d="M5 21l7-7"/><circle cx="13" cy="13" r="1.6"/><path class="tint" d="M3.5 24h9v1.500h-9z"/>'],
   ['pencil', 'Pencil', '<path d="M5 21l1.5-5.5L17.5 4.5l4 4L10.5 19.5z"/><path d="M15 7l4 4"/><path class="tint" d="M5 21l.8-3 2.2 2.2z"/>'],
-  ['marker', 'Marker', '<path d="M9 12h8v12H9zM10 12l1-4h4l1 4"/><path class="tint" d="M11.5 8V4.500l3-1.5v5z"/><path d="M9 16h8"/>'],
+  ['round', 'Round marker', '<path d="M9 13h8v11H9zM9.8 13l1-4h4.4l1 4"/><path class="tint" d="M11 9V6a2 2 0 0 1 4 0v3z"/><path d="M9 17h8"/>'],
+  ['marker', 'Broad marker', '<path d="M9 12h8v12H9zM10 12l1-4h4l1 4"/><path class="tint" d="M11.5 8V4.500l3-1.5v5z"/><path d="M9 16h8"/>'],
   ['highlighter', 'Highlighter', '<path d="M8 14l7-9 6 5-7 9zM8 14l-1 4 2 2 5-1"/><path class="tint" opacity=".6" d="M3 22.5h15V25H3z"/>'],
   ['brush', 'Brush', '<path d="M22 4L12 14l2 2L24 6z"/><path class="tint" d="M12 14c-4-1-5 2-5.5 4.5C6 21 4 21.5 3 21.5c3 2 10.5 1.5 11-5.5z"/>'],
   ['script', 'Handwriting to text', '<path d="M3 20L8 7l5 13M4.8 16h6.4"/><path d="M15 22l1.2-4.2 5.6-5.6 2.8 2.8-5.6 5.6z"/><path class="tint" d="M3 23.5h9V25H3z"/>'],
@@ -59,11 +61,65 @@ async function flush() {
   clearTimeout(timer);
   if (!dirty.size || !book) return;
   const list = [...dirty], b = book; dirty.clear();
-  try { for (const p of list) { p.updated = Date.now(); await db.put('pages', p); } b.updated = Date.now(); await db.put('notebooks', b); }
+  try { for (const p of list) { p.updated = Date.now(); await db.put('pages', p); } b.updated = Date.now(); await db.put('notebooks', b); soon(); }
   catch (e) { list.forEach((p) => dirty.add(p)); toast('Could not save. Check that this device has free space.'); }
 }
 addEventListener('pagehide', flush);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+
+// ---- sync with Google Drive
+const CLOUD = '<path d="M6 16a4 4 0 0 1-.5-8A5 5 0 0 1 15 7.5 4.300 4.300 0 0 1 14.500 16"/>'.replace('4.300 4.300', '4.3 4.3').replace('14.500', '14.5');
+let state = '', soonTimer;
+function cloud(s) {
+  state = s; const b = $('#cloud'), text = { off: 'Sync with Google Drive', busy: 'Syncing', done: 'Synced', tap: 'Tap to sync', wait: 'Waiting for internet', bad: 'Sync stopped, tap to try again' }[s];
+  b.hidden = !drive.ready(); b.dataset.state = s; b.title = text; b.setAttribute('aria-label', text);
+  b.innerHTML = svg({ off: CLOUD + '<path d="M10 17v-6M7.5 13.500L10 11l2.500 2.500"/>', busy: '<path d="M16 6.500A7 7 0 0 0 3.500 8M4 13.500A7 7 0 0 0 16.500 12M16.500 3v4h-4M3.500 17v-4h4"/>', done: CLOUD + '<path d="M7.500 13.500l2.200 2.200 4-4.200"/>', tap: CLOUD + '<path d="M10 11v3M10 16.800v.01"/>', wait: CLOUD, bad: CLOUD + '<path d="M10 11v3M10 16.800v.01"/>' }[s].replace(/(\d)\.(\d)00\b/g, '$1.$2')) + (s === 'tap' || s === 'bad' ? '<span>' + (s === 'tap' ? 'Tap to sync' : 'Try again') + '</span>' : '');
+}
+const soon = (ms = 4000) => { clearTimeout(soonTimer); if (drive.linked()) soonTimer = setTimeout(syncNow, ms); };
+const hooks = {
+  busy: (nb, id) => !!(book && nb === book.id && (ed.busy() || (id ? [...dirty].some((p) => p.id === id) : dirty.size))),
+  got(k, r) {
+    if (!book) return;
+    if (k === 'n' && r.id === book.id) { const at = book.at; Object.assign(book, r); book.at = at; }
+    if (k === 'p' && r.nb === book.id) { const i = pages.findIndex((p) => p.id === r.id); if (i >= 0) { pages[i] = r; if (i === index) ed.swap(r); } }
+  },
+  purge: async (b) => { if (book && book.id === b.id) { book = null; location.hash = ''; } await clearPages(b); },
+  progress() {},
+};
+async function syncNow() {
+  if (!drive.linked()) return cloud('off');
+  if (!navigator.onLine) return cloud('wait');
+  if (!drive.token()) { cloud('tap'); return; }
+  await flush(); cloud('busy');
+  try {
+    const r = await drive.sync(hooks); cloud('done');
+    if (r.changed.size) { if (book && r.changed.has(book.id)) await reopen(); if (!book) await shelf(); if (r.changed.has('fonts')) await type.start(); if (open === 'stickers') await tray(); }
+    if (r.both) toast('A page was changed on two devices. Both versions are kept, one after the other.');
+    if (r.again) soon(500);
+  } catch (e) {
+    console.error(e); if (e.auth) return cloud('tap');
+    if (!navigator.onLine || e.name === 'TypeError') cloud('wait'); else { cloud('bad'); toast(e.message); }
+  }
+}
+// the open notebook changed on another device: take in its pages without moving what is on screen
+async function reopen() {
+  if (dirty.size || ed.busy()) return soon(3000);
+  const b = await db.get('notebooks', book.id); if (!b || b.deleted) { location.hash = ''; return; }
+  const here = pages[index], got = new Map((await db.pagesOf(b.id)).map((p) => [p.id, p])), at = book.at; Object.assign(book, b); book.at = at;
+  const list = b.pages.map((x) => (here && x === here.id && !here.deleted ? here : got.get(x))).filter((p) => p && !p.deleted); if (!list.length) return;
+  pages = list; const i = pages.indexOf(here); $('#title').textContent = book.name; if (i < 0) return turn(Math.min(index, pages.length - 1)); index = i; counts();
+}
+async function clearPages(b) { for (const p of await db.pagesOf(b.id)) { for (const id of [p.bg, p.pdf && p.pdf.id]) if (id) await db.del('blobs', id); await db.del('pages', p.id); } }
+function cloudTap() { if (!drive.linked()) return settings(); if (!navigator.onLine) return toast('You are offline. Fernleaf will sync when you are back online.'); if (!drive.token()) return drive.signIn(); if (state === 'busy') return toast('Syncing now'); syncNow(); toast(drive.last() ? 'Syncing. Last done ' + clock(drive.last()) : 'Syncing now'); }
+const clock = (t) => when(t).toLowerCase() + ' at ' + new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+async function begin() {
+  const r = drive.landed(), first = r === 'ok' && !drive.last(); cloud(drive.linked() ? 'busy' : 'off');
+  if (r === 'again') drive.askNext(); if (r === 'no') toast('Google sign-in was not finished, so nothing was linked.'); if (first) toast('Google Drive is linked. Your notebooks are syncing.');
+  await type.start().catch(() => {}); await guard(route);
+  if (drive.linked()) { if (r !== 'again' && await drive.renew()) return; syncNow(); }
+  setInterval(() => { if (!document.hidden && drive.linked() && drive.token()) syncNow(); }, 45000);
+  addEventListener('online', () => soon(500)); document.addEventListener('visibilitychange', () => { if (!document.hidden) soon(600); });
+}
 
 // ---- shelf
 const cover = (b, extra = '') => `<span class="cover" style="background:${b.cover}">${b.sticker ? `<img src="${sticker(b.sticker)}" alt="">` : ''}${extra}</span>`;
@@ -74,18 +130,17 @@ async function shelf() {
   const list = live.filter((b) => (filter === 'all' || b.kind === filter) && (!q || b.name.toLowerCase().includes(q) || (words.get(b.id) || '').includes(q)));
   $('#chips').innerHTML = [['all', '', 'All'], ...KINDS].map((k) => `<button class="chip" data-kind="${k[0]}" aria-pressed="${filter === k[0]}">${k[2]}</button>`).join('');
   $('#books').innerHTML = (q ? '' : `<button class="book new" id="new"><span class="cover">${svg(I.plus)}<span>New notebook</span></span></button>`)
-    + list.map((b) => `<div class="book"><a href="#${b.id}" aria-label="Open ${esc(b.name)}">${cover(b)}</a><span class="line"><span class="name"><strong>${esc(b.name)}</strong><span>${when(b.updated)}</span></span><button class="icon flat" data-menu="${b.id}" aria-label="Options for ${esc(b.name)}">${svg(I.more)}</button></span></div>`).join('');
+    + list.map((b) => `<div class="book"><a href="#${b.id}" aria-label="Open ${esc(b.name)}">${cover(b)}</a><span class="line"><span class="name"><strong>${esc(b.name)}</strong><span>${when(b.updated)}${b.local ? ' · This device only' : ''}</span></span><button class="icon flat" data-menu="${b.id}" aria-label="Options for ${esc(b.name)}">${svg(I.more)}</button></span></div>`).join('');
   $('#empty').hidden = !!list.length || (!q && filter === 'all' && live.length > 0);
   $('#empty').innerHTML = q ? '<h2>Nothing found</h2><p>Search looks at notebook names and typed text.</p>' : live.length ? '<h2>Nothing here yet</h2><p>Notebooks of this kind will show up here.</p>' : '<h2>Your shelf is ready</h2><p>Make a notebook to start writing, or import a PDF to mark it up.</p>';
 }
 async function removeBook(id) {
-  const b = books.find((x) => x.id === id); b.deleted = Date.now(); await db.put('notebooks', b); await shelf();
+  const b = books.find((x) => x.id === id); b.deleted = b.updated = Date.now(); await db.put('notebooks', b); await shelf(); soon();
   toast('“' + b.name + '” moved to Recently deleted', 'Undo', async () => { delete b.deleted; b.updated = Date.now(); await db.put('notebooks', b); shelf(); });
 }
 async function purge(b) {
-  const gone = await db.pagesOf(b.id);
-  for (const p of gone) { for (const id of [p.bg, p.pdf && p.pdf.id]) if (id) await db.del('blobs', id); await db.del('pages', p.id); }
-  await db.put('notebooks', { id: b.id, name: '', purged: true, deleted: b.deleted || Date.now(), updated: Date.now() });
+  await clearPages(b);
+  await db.put('notebooks', { id: b.id, name: '', purged: true, deleted: b.deleted || Date.now(), updated: Date.now() }); soon();
 }
 
 // ---- new or edited notebook
@@ -101,18 +156,20 @@ function bookForm(b) {
   <div class="field">Page size${opt('size', Object.keys(SIZES).map((s) => btn(s, '', s)).join(''))}</div>`}
   <div class="field">Cover${opt('cover', COVERS.map((c) => btn(c[1], c[0], `<span style="background:${c[1]}"></span>`)).join(''), 'covers')}</div>
   <div class="field">Cover sticker${opt('sticker', btn('', 'No sticker', svg(I.x)) + STICKERS.filter((s) => COVER_STICKERS.includes(s[0])).map((s) => btn(s[0], s[1], `<img src="${sticker(s[0])}" alt="">`)).join(''), 'pics')}</div>
+  ${drive.ready() ? `<div class="row"><span><strong>Keep on this device only</strong><small>${b && !b.local && drive.linked() ? 'Turning this on takes it out of Google Drive and off your other devices.' : 'It will not be saved to Google Drive.'}</small></span><button type="button" class="switch" role="switch" aria-checked="${!!draft.local}" aria-label="Keep on this device only" id="blocal"></button></div>` : ''}
   <div class="foot"><button type="button" class="ghost" id="bcancel">Cancel</button><button class="solid" id="bsave">${b ? 'Save' : 'Create notebook'}</button></div></form>`;
   const show = () => {
     $$('[data-set]', d).forEach((g) => $$('button', g).forEach((x) => x.setAttribute('aria-pressed', String(draft[g.dataset.set]) === x.dataset.v)));
     $('.big', d).innerHTML = cover(draft, `<em>${esc($('#bname').value || $('#bname').placeholder)}</em>`); $('.leaf', d).className = 'leaf ' + draft.paper;
   };
   d.onclick = (e) => { const x = e.target.closest('[data-set] button'); if (x) { draft[x.parentNode.dataset.set] = x.dataset.v; show(); } };
+  if ($('#blocal')) $('#blocal').onclick = (e) => { draft.local = !draft.local; e.currentTarget.setAttribute('aria-checked', draft.local); };
   $('#bname').oninput = show; $('#bcancel').onclick = () => d.close();
   $('form', d).onsubmit = (e) => {
     e.preventDefault(); draft.name = $('#bname').value.trim() || 'Untitled'; d.close();
     guard(async () => {
       const n = Date.now();
-      if (b) { await db.put('notebooks', { ...draft, updated: n }); return shelf(); }
+      if (b) { await db.put('notebooks', { ...draft, updated: n }); soon(500); return shelf(); }
       const nb = { ...draft, id: db.uid(), created: n, updated: n }, p = blank(nb); nb.pages = [p.id];
       await db.put('pages', p); await db.put('notebooks', nb); location.hash = nb.id;
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
@@ -167,14 +224,18 @@ async function restore() {
 async function settings() {
   const d = $('#settings'), last = +localStorage.getItem('backup'), bin = books.filter((b) => b.deleted && !b.purged), fing = localStorage.getItem('finger') === 'draw';
   d.innerHTML = `<form method="dialog"><h2>Settings</h2>
+  ${drive.ready() ? `<div class="row"><span><strong>Google Drive sync</strong><small>${drive.linked() ? 'Linked to ' + esc(drive.account() || 'your Google account') + (drive.last() ? '. Last synced ' + clock(drive.last()) : '') : 'Keeps your notebooks the same on your tablet, phone and laptop. Use your personal Gmail.'}</small></span><span class="pair">${drive.linked() ? '<button type="button" class="ghost" id="dstop">Unlink</button><button type="button" class="solid" id="dsync">Sync now</button>' : '<button type="button" class="solid" id="dlink">Link Google Drive</button>'}</span></div>` : ''}
   <div class="row"><span><strong>Draw with a finger</strong><small>Once you use a stylus, fingers only move the page. Turn this on to draw with both.</small></span><button type="button" class="switch" role="switch" aria-checked="${fing}" aria-label="Draw with a finger" id="finger"></button></div>
   <div class="row"><span><strong>Pen sounds</strong><small>On iPhone, the ring switch must be on to hear them.</small></span><button type="button" class="switch" role="switch" aria-checked="${sound.on}" aria-label="Pen sounds" id="sounds"></button></div>
-  <div class="row"><span><strong>Handwriting to text</strong><small>Writing done with this pen is sent to Google to be read. Nothing else is sent.</small></span><button type="button" class="switch" role="switch" aria-checked="${localStorage.getItem('reader') === 'yes'}" aria-label="Handwriting to text" id="reader"></button></div>
-  <div class="row"><span><strong>Backup</strong><small>${last ? 'Last saved ' + when(last).toLowerCase() : 'Notebooks are only on this device until you save a backup'}</small></span><span class="pair"><button type="button" class="ghost" id="restore">Restore</button><button type="button" class="solid" id="backup">Save backup</button></span></div>
+  <div class="row"><span><strong>Handwriting to text</strong><small>Writing done with this pen is sent to Google to be read. The other pens are not read.</small></span><button type="button" class="switch" role="switch" aria-checked="${localStorage.getItem('reader') === 'yes'}" aria-label="Handwriting to text" id="reader"></button></div>
+  <div class="row"><span><strong>Backup</strong><small>${last ? 'Last saved ' + when(last).toLowerCase() : drive.linked() ? 'An extra copy you can keep anywhere' : 'Notebooks are only on this device until you save a backup'}</small></span><span class="pair"><button type="button" class="ghost" id="restore">Restore</button><button type="button" class="solid" id="backup">Save backup</button></span></div>
   <h3>Recently deleted</h3>${bin.length ? bin.map((b) => `<div class="row"><span><strong>${esc(b.name)}</strong><small>${when(b.deleted)}</small></span><span class="pair"><button type="button" class="ghost" data-kill="${b.id}">Delete forever</button><button type="button" class="ghost" data-back="${b.id}">Put back</button></span></div>`).join('') : '<p class="quiet">Nothing here.</p>'}
   <div class="foot"><button class="solid">Done</button></div></form>`;
   d.onclick = (e) => {
     const t = e.target.closest('button'); if (!t) return;
+    if (t.id === 'dlink') drive.signIn();
+    if (t.id === 'dsync') { d.close(); if (drive.token()) syncNow(); else drive.signIn(); }
+    if (t.id === 'dstop') guard(async () => { await drive.unlink(); cloud('off'); settings(); toast('Unlinked. Your notebooks stay on this device.'); });
     if (t.id === 'finger') { const v = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', v); localStorage.setItem('finger', v ? 'draw' : ''); }
     if (t.id === 'sounds') { sound.setOn(!sound.on); t.setAttribute('aria-checked', sound.on); soundIcon(); }
     if (t.id === 'reader') { const v = localStorage.getItem('reader') !== 'yes'; localStorage.setItem('reader', v ? 'yes' : ''); t.setAttribute('aria-checked', v); if (!v && ed.tool === 'script') tool('pen'); }
@@ -233,7 +294,7 @@ function marks() {
   $('#side span').textContent = document.body.dataset.side === 'right' ? 'To left' : 'To right';
 }
 // each pen remembers its own colour and thickness
-const pens = JSON.parse(localStorage.getItem('pens') || '{}'), start = { highlighter: ['#D2A748', 1], brush: ['#A9553F', 1], marker: ['#4F7384', 1] };
+const pens = JSON.parse(localStorage.getItem('pens') || '{}'), start = { highlighter: ['#D2A748', 1], brush: ['#A9553F', 1], marker: ['#4F7384', 1], round: ['#33383A', 1] };
 const remember = () => { pens[ed.tool] = [ed.color, ed.width]; localStorage.setItem('pens', JSON.stringify(pens)); };
 function tool(t, keep) {
   if (t === 'image') return /Android/i.test(navigator.userAgent) ? show(open === 'image' ? '' : 'image') : guard(() => addPictures());
@@ -295,7 +356,7 @@ async function show(name) {
 }
 let set = 'all';
 async function tray() {
-  const mine = await db.all('stickers'), own = set === 'all' || set === 'mine' ? mine : [], list = STICKERS.filter((s) => set === 'all' || s[3] === set);
+  const mine = (await db.all('stickers')).filter((m) => !m.gone), own = set === 'all' || set === 'mine' ? mine : [], list = STICKERS.filter((s) => set === 'all' || s[3] === set);
   $('#tray').innerHTML = `<div class="head"><h2>Stickers</h2><button class="ghost small" id="addsticker">${svg(I.plus)}Add yours</button></div><div class="sets">${STICKER_SETS.map((t) => `<button data-set="${t[0]}" aria-pressed="${t[0] === set}">${t[1]}</button>`).join('')}</div><div class="grid">${own.map((m) => `<span class="mine"><button data-own="${m.id}" aria-label="Add ${esc(m.name)}"><img alt=""></button><button class="drop" data-forget="${m.id}" aria-label="Remove ${esc(m.name)} from your stickers">${svg(I.x)}</button></span>`).join('')}${list.map((s) => `<button data-sticker="${s[0]}" aria-label="Add ${s[1]}"><img src="${sticker(s[0])}" alt="" loading="lazy"></button>`).join('')}</div>${set === 'mine' && !mine.length ? '<p class="quiet">Tap “Add yours” to keep your own stickers here.</p>' : ''}`;
   const on = $('.sets [aria-pressed=true]'); on.parentNode.scrollLeft = on.offsetLeft - 60;
   for (const m of own) db.blobUrl(m.blob).then((u) => { const e = $(`[data-own="${m.id}"] img`); if (e) e.src = u; });
@@ -311,8 +372,9 @@ async function turn(n) {
   if (document.activeElement && document.activeElement.tagName === 'TEXTAREA') document.activeElement.blur();
   await flush(); index = Math.max(0, Math.min(pages.length - 1, n)); book.at = index; show('');
   const p = pages[index]; await ed.load(p);
-  $('#sizename').textContent = sizeName(p); $('#count').textContent = (index + 1) + ' / ' + pages.length; $('#prev').disabled = !index; $('#next').disabled = index === pages.length - 1; $('#undo').disabled = $('#redo').disabled = true;
+  counts(); $('#undo').disabled = $('#redo').disabled = true;
 }
+function counts() { $('#sizename').textContent = sizeName(pages[index]); $('#count').textContent = (index + 1) + ' / ' + pages.length; $('#prev').disabled = !index; $('#next').disabled = index === pages.length - 1; }
 async function addPage() { const p = blank(book, pages[index].size === 'PDF' ? { size: 'A4', paper: 'Plain' } : pages[index]); await flush(); pages.splice(index + 1, 0, p); book.pages = pages.map((x) => x.id); await db.put('pages', p); await db.put('notebooks', book); await turn(index + 1); }
 async function dropPage() {
   const i = index, p = pages[i]; await flush(); p.deleted = p.updated = Date.now(); pages.splice(i, 1);
@@ -325,7 +387,7 @@ async function savePdf(which) { show(''); await flush(); busy('Making your PDF')
 async function route() {
   await flush(); const id = location.hash.slice(1); dirty.clear(); show('');
   const b = id && await db.get('notebooks', id);
-  if (!b || b.deleted) { book = null; ed.page = null; document.body.dataset.view = 'shelf'; $('#fonts').hidden = true; if (id) history.replaceState(null, '', location.pathname); document.title = 'Fernleaf'; return shelf(); }
+  if (!b || b.deleted) { book = null; ed.page = null; document.body.dataset.view = 'shelf'; $('#fonts').hidden = true; if (id) history.replaceState(null, '', location.pathname); document.title = 'Fernleaf'; await shelf(); if (state === 'done') soon(800); return; }
   book = b; const got = new Map((await db.pagesOf(id)).map((p) => [p.id, p]));
   pages = b.pages.map((x) => got.get(x)).filter((p) => p && !p.deleted); if (!pages.length) { const p = blank(b); pages = [p]; b.pages = [p.id]; await db.put('pages', p); }
   document.body.dataset.view = 'page'; document.title = b.name + ' · Fernleaf'; $('#title').textContent = b.name; marks(); ed.measure(); await turn(b.at || 0); if (ed.tool === 'text') fonts(null);
@@ -371,7 +433,7 @@ $('#tray').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.set) { set = b.dataset.set; return tray(); }
   if (b.id === 'addsticker') return guard(async () => { const files = await pick('image/*', true), { shrink } = await import('./pdf.js'); for (const f of files) { const s = await shrink(f, 1000); await db.put('stickers', { id: db.uid(), name: f.name.replace(/\.[^.]+$/, ''), blob: await db.putBlob(s.blob), ratio: s.h / s.w, updated: Date.now() }); } await tray(); });
-  if (b.dataset.forget) return guard(async () => { await db.del('stickers', b.dataset.forget); await tray(); });
+  if (b.dataset.forget) return guard(async () => { await db.put('stickers', { id: b.dataset.forget, gone: true, updated: Date.now() }); await tray(); soon(); });
   guard(async () => {
     if (b.dataset.own) { const m = await db.get('stickers', b.dataset.own); ed.addPicture('image', m.blob, m.name, 170, m.ratio); }
     else { const s = STICKERS.find((x) => x[0] === b.dataset.sticker); ed.addPicture('sticker', s[0], s[1], s[2], await ratio(sticker(s[0]))); }
@@ -385,7 +447,7 @@ $('#books').onclick = (e) => {
 };
 $('#chips').onclick = (e) => { const b = e.target.closest('button'); if (b) { filter = b.dataset.kind; shelf(); } };
 let st; $('#search').oninput = (e) => { query = e.target.value; clearTimeout(st); st = setTimeout(shelf, 150); };
-$('#import').onclick = importDocs; $('#gear').onclick = settings;
+$('#import').onclick = importDocs; $('#gear').onclick = settings; $('#cloud').onclick = cloudTap;
 addEventListener('keydown', (e) => {
   if (!book || e.target.matches('textarea,input')) { if (e.key === 'Escape') e.target.blur(); return; }
   const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
@@ -395,6 +457,6 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('paste', (e) => { const f = book && !e.target.matches('textarea,input') && [...(e.clipboardData ? e.clipboardData.files : [])].find((x) => x.type.startsWith('image/')); if (f) guard(async () => { const { shrink } = await import('./pdf.js'), s = await shrink(f); ed.addPicture('image', await db.putBlob(s.blob), 'Pasted picture', 340, s.h / s.w); }); });
 addEventListener('hashchange', () => guard(route)); document.addEventListener('gesturestart', (e) => e.preventDefault());
-type.start().catch(() => {}).then(() => guard(route));
+begin();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 window.fernleaf = { ed, flush, pages: () => pages };
