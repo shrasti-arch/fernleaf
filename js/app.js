@@ -1,7 +1,10 @@
 import * as db from './db.js';
-import { INKS, SIZES, PAPERS, STICKERS, FONTS, COVERS, KINDS, pageBox } from './data.js';
+import { INKS, SIZES, PAPERS, STICKERS, STICKER_SETS, COVER_STICKERS, FONTS, POINTS, COVERS, KINDS } from './data.js';
 import { Editor, srcOf } from './editor.js';
 import * as sound from './sound.js';
+import * as type from './fonts.js';
+import { read, LANGS } from './read.js';
+import { Wheel } from './wheel.js';
 
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -20,6 +23,7 @@ const TOOLS = [['move', 'Move and select', '<path d="M6 4l5.5 16 2.7-6.3L20.5 11
   ['marker', 'Marker', '<path d="M9 12h8v12H9zM10 12l1-4h4l1 4"/><path class="tint" d="M11.5 8V4.500l3-1.5v5z"/><path d="M9 16h8"/>'],
   ['highlighter', 'Highlighter', '<path d="M8 14l7-9 6 5-7 9zM8 14l-1 4 2 2 5-1"/><path class="tint" opacity=".6" d="M3 22.5h15V25H3z"/>'],
   ['brush', 'Brush', '<path d="M22 4L12 14l2 2L24 6z"/><path class="tint" d="M12 14c-4-1-5 2-5.5 4.5C6 21 4 21.5 3 21.5c3 2 10.5 1.5 11-5.5z"/>'],
+  ['script', 'Handwriting to text', '<path d="M3 20L8 7l5 13M4.8 16h6.4"/><path d="M15 22l1.2-4.2 5.6-5.6 2.8 2.8-5.6 5.6z"/><path class="tint" d="M3 23.5h9V25H3z"/>'],
   ['eraser', 'Eraser', '<path d="M4 16L14.5 5.5l7 7L12 22H8.500z"/><path d="M9 11l7 7M8.5 22H22"/>'],
   ['text', 'Text', '<path d="M5 8V5h16v3M13 5v16M10 21h6"/>'],
   ['image', 'Add a picture', '<rect x="3.5" y="5" width="19" height="16" rx="3"/><path d="M4 18l5.5-5.5 4.5 4.5 3-3 5 4.5"/><circle cx="16.5" cy="10" r="1.7"/>'],
@@ -96,7 +100,7 @@ function bookForm(b) {
   ${b && b.size === 'PDF' ? '' : `<div class="field">Paper${opt('paper', PAPERS.map((p) => btn(p, '', `<span class="swatch ${p}"></span>${p}`)).join(''), 'papers')}</div>
   <div class="field">Page size${opt('size', Object.keys(SIZES).map((s) => btn(s, '', s)).join(''))}</div>`}
   <div class="field">Cover${opt('cover', COVERS.map((c) => btn(c[1], c[0], `<span style="background:${c[1]}"></span>`)).join(''), 'covers')}</div>
-  <div class="field">Cover sticker${opt('sticker', btn('', 'No sticker', svg(I.x)) + STICKERS.filter((s) => !/washi|torn/.test(s[0])).map((s) => btn(s[0], s[1], `<img src="${sticker(s[0])}" alt="">`)).join(''), 'pics')}</div>
+  <div class="field">Cover sticker${opt('sticker', btn('', 'No sticker', svg(I.x)) + STICKERS.filter((s) => COVER_STICKERS.includes(s[0])).map((s) => btn(s[0], s[1], `<img src="${sticker(s[0])}" alt="">`)).join(''), 'pics')}</div>
   <div class="foot"><button type="button" class="ghost" id="bcancel">Cancel</button><button class="solid" id="bsave">${b ? 'Save' : 'Create notebook'}</button></div></form>`;
   const show = () => {
     $$('[data-set]', d).forEach((g) => $$('button', g).forEach((x) => x.setAttribute('aria-pressed', String(draft[g.dataset.set]) === x.dataset.v)));
@@ -119,7 +123,7 @@ function bookForm(b) {
 const blank = (nb, like) => ({ id: db.uid(), nb: nb.id, strokes: [], items: [], size: like ? like.size : nb.size, landscape: like ? like.landscape : !!nb.landscape, paper: like ? like.paper : nb.paper, updated: Date.now() });
 
 async function importDocs() {
-  const files = await pick('application/pdf,image/*', true);
+  const files = await pick('application/pdf,.pdf', true);
   for (const f of files) await guard(async () => {
     const n = Date.now(), nb = { id: db.uid(), name: f.name.replace(/\.[^.]+$/, '').slice(0, 60), kind: 'document', cover: COVERS[2][1], sticker: 'label', paper: 'Plain', size: 'PDF', created: n, updated: n };
     busy('Opening ' + f.name);
@@ -141,7 +145,8 @@ async function backup() {
   busy('Packing your notebooks'); await flush();
   const parts = ['{"app":"fernleaf","v":1,"made":' + Date.now()];
   for (const s of ['notebooks', 'pages', 'stickers']) parts.push(',"' + s + '":' + JSON.stringify(await db.all(s)));
-  parts.push(',"blobs":['); let first = true;
+  const extra = []; for (const f of await db.all('fonts')) extra.push({ ...f, faces: await Promise.all(f.faces.map(async (x) => ({ range: x.range, data: await b64(x.data) }))) });
+  parts.push(',"fonts":' + JSON.stringify(extra) + ',"blobs":['); let first = true;
   for (const b of await db.all('blobs')) { parts.push((first ? '' : ',') + JSON.stringify({ id: b.id, type: b.type, updated: b.updated, data: await b64(b.data) })); first = false; }
   parts.push(']}'); busy('');
   const d = new Date(), name = 'Fernleaf backup ' + [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-') + '.json';
@@ -152,7 +157,10 @@ async function restore() {
   busy('Bringing your notebooks back');
   let d; try { d = JSON.parse(await f.text()); } catch (e) { d = {}; }
   if (d.app !== 'fernleaf') throw new Error('That file is not a Fernleaf backup.');
-  for (const b of d.blobs) if (!(await db.get('blobs', b.id))) await db.put('blobs', { ...b, data: Uint8Array.from(atob(b.data), (c) => c.charCodeAt(0)).buffer });
+  const raw = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0)).buffer;
+  for (const b of d.blobs) if (!(await db.get('blobs', b.id))) await db.put('blobs', { ...b, data: raw(b.data) });
+  for (const f of d.fonts || []) await db.put('fonts', { ...f, faces: f.faces.map((x) => ({ range: x.range, data: raw(x.data) })) });
+  await type.start();
   for (const s of ['notebooks', 'pages', 'stickers']) for (const r of d[s]) { const mine = await db.get(s, r.id); if (!mine || (mine.updated || 0) < (r.updated || 0)) await db.put(s, r); }
   await shelf(); toast('Your notebooks are back');
 }
@@ -161,6 +169,7 @@ async function settings() {
   d.innerHTML = `<form method="dialog"><h2>Settings</h2>
   <div class="row"><span><strong>Draw with a finger</strong><small>Once you use a stylus, fingers only move the page. Turn this on to draw with both.</small></span><button type="button" class="switch" role="switch" aria-checked="${fing}" aria-label="Draw with a finger" id="finger"></button></div>
   <div class="row"><span><strong>Pen sounds</strong><small>On iPhone, the ring switch must be on to hear them.</small></span><button type="button" class="switch" role="switch" aria-checked="${sound.on}" aria-label="Pen sounds" id="sounds"></button></div>
+  <div class="row"><span><strong>Handwriting to text</strong><small>Writing done with this pen is sent to Google to be read. Nothing else is sent.</small></span><button type="button" class="switch" role="switch" aria-checked="${localStorage.getItem('reader') === 'yes'}" aria-label="Handwriting to text" id="reader"></button></div>
   <div class="row"><span><strong>Backup</strong><small>${last ? 'Last saved ' + when(last).toLowerCase() : 'Notebooks are only on this device until you save a backup'}</small></span><span class="pair"><button type="button" class="ghost" id="restore">Restore</button><button type="button" class="solid" id="backup">Save backup</button></span></div>
   <h3>Recently deleted</h3>${bin.length ? bin.map((b) => `<div class="row"><span><strong>${esc(b.name)}</strong><small>${when(b.deleted)}</small></span><span class="pair"><button type="button" class="ghost" data-kill="${b.id}">Delete forever</button><button type="button" class="ghost" data-back="${b.id}">Put back</button></span></div>`).join('') : '<p class="quiet">Nothing here.</p>'}
   <div class="foot"><button class="solid">Done</button></div></form>`;
@@ -168,6 +177,7 @@ async function settings() {
     const t = e.target.closest('button'); if (!t) return;
     if (t.id === 'finger') { const v = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', v); localStorage.setItem('finger', v ? 'draw' : ''); }
     if (t.id === 'sounds') { sound.setOn(!sound.on); t.setAttribute('aria-checked', sound.on); soundIcon(); }
+    if (t.id === 'reader') { const v = localStorage.getItem('reader') !== 'yes'; localStorage.setItem('reader', v ? 'yes' : ''); t.setAttribute('aria-checked', v); if (!v && ed.tool === 'script') tool('pen'); }
     if (t.id === 'backup') guard(backup).then(settings);
     if (t.id === 'restore') { d.close(); guard(restore); }
     if (t.dataset.back) guard(async () => { const b = books.find((x) => x.id === t.dataset.back); delete b.deleted; b.updated = Date.now(); await db.put('notebooks', b); await shelf(); settings(); });
@@ -180,53 +190,115 @@ async function settings() {
 const ed = new Editor($('#stage'), {
   change: changed, zoom: (z) => { $('#zoom').textContent = Math.round(z * 100) + '%'; }, touch: () => show(''), spill: () => toast('Some writing is outside this page. It is kept, so choose a bigger size to see it.'), tool: (t) => tool(t),
   select: (i) => fonts(i && i.type === 'text' ? i : null),
+  async read(strokes, before, again) {
+    try { const t = await read(strokes, localStorage.getItem('lang') || 'en', before); if (!t) toast('That could not be read, so your handwriting is kept.'); return t; }
+    catch (e) { toast(navigator.onLine ? 'The handwriting reader did not answer. Your handwriting is kept.' : 'This needs internet. Your handwriting is kept.', 'Try again', again); return ''; }
+  },
 });
 const ink = () => ed.color;
+let wheel, big, recent = JSON.parse(localStorage.getItem('recent') || 'null') || INKS.slice();
 function rail() {
-  const custom = localStorage.getItem('custom') || '#B5838D';
   $('#rail').innerHTML = `<div class="tools">${TOOLS.map((t) => `<button class="tool" data-tool="${t[0]}" aria-label="${t[1]}" title="${t[1]}">${svg(t[2], 26)}</button>`).join('')}</div><hr>
   <div class="inkrow"><div class="widths">${[['Thin', 5], ['Medium', 10], ['Thick', 17]].map((w, i) => `<button data-width="${i}" aria-label="${w[0]}"><i style="width:${w[1]}px;height:${w[1]}px"></i></button>`).join('')}</div><hr>
-  <div class="inks">${INKS.map((c) => `<button data-ink="${c[1]}" aria-label="${c[0]}"><i style="background:${c[1]}"></i></button>`).join('')}<label aria-label="Any colour" title="Any colour"><i class="wheel"></i><input type="color" id="custom" value="${custom}"></label></div></div><hr class="wide">
+  <div id="wheel"></div><div class="inks"></div></div><hr class="wide">
   <button id="side">${svg(I.side)}<span></span></button>`;
+  wheel = new Wheel($('#wheel'), 96, paintWith);
+  $('#colour').innerHTML = `<div class="head"><h2>Colour</h2><label class="hex">Code<input id="hex" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="characters"></label></div><div id="bigwheel"></div><div class="inks"></div>${window.EyeDropper ? `<button class="ghost small" id="dropper">${svg('<path d="M3 17l1-4 7-7 3 3-7 7zM10 5l2-2a1.8 1.8 0 0 1 3 0l2 2a1.8 1.8 0 0 1 0 3l-2 2z"/>')}Pick from screen</button>` : ''}`;
+  big = new Wheel($('#bigwheel'), 236, paintWith);
+  $('#hex').onchange = (e) => { const v = e.target.value.replace(/[^0-9a-f]/gi, ''); e.target.blur(); if (v.length === 3 || v.length === 6) paintWith('#' + (v.length === 3 ? [...v].map((c) => c + c).join('') : v).toUpperCase(), true); else marks(); };
+  if ($('#dropper')) $('#dropper').onclick = () => new window.EyeDropper().open().then((r) => { const h = r.sRGBHex; paintWith((h[0] === '#' ? h : '#' + h.match(/\d+/g).slice(0, 3).map((n) => (+n).toString(16).padStart(2, '0')).join('')).toUpperCase(), true); }).catch(() => {});
+  swatches(); marks();
+}
+// the last colours used stay within reach
+function swatches() {
+  const one = (c) => `<button data-ink="${c}" aria-label="Colour ${c}"><i style="background:${c}"></i></button>`;
+  $('#rail .inks').innerHTML = recent.slice(0, 5).map(one).join('') + '<button data-more aria-label="Bigger colour wheel"><i class="wheel"></i></button>';
+  $('#colour .inks').innerHTML = recent.map(one).join('');
+}
+function paintWith(c, done) {
+  if (ed.tool === 'eraser') tool('pen', c);
+  ed.color = c;
+  if (done) {
+    ed.restyle({ color: c }); if (ed.tool !== 'move') remember();
+    if (!recent.includes(c)) { recent = [c, ...recent].slice(0, 12); localStorage.setItem('recent', JSON.stringify(recent)); swatches(); }
+  }
   marks();
 }
 function marks() {
   document.documentElement.style.setProperty('--ink', ink());
-  $$('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === ed.tool || (b.dataset.tool === 'stickers' && open === 'stickers')));
+  $$('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === ed.tool || (['stickers', 'image'].includes(b.dataset.tool) && open === b.dataset.tool)));
   $$('[data-width]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.width === ed.width));
-  let own = true; $$('[data-ink]').forEach((b) => { const on = b.dataset.ink === ink(); if (on) own = false; b.setAttribute('aria-pressed', on); });
-  $('.inks label').classList.toggle('on', own); $('#side span').textContent = document.body.dataset.side === 'right' ? 'To left' : 'To right';
+  $$('[data-ink]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.ink === ink()));
+  if (big) { if (!wheel.held) wheel.set(ink()); if (!big.held) big.set(ink()); if (document.activeElement !== $('#hex')) $('#hex').value = ink(); }
+  $('#side span').textContent = document.body.dataset.side === 'right' ? 'To left' : 'To right';
 }
 // each pen remembers its own colour and thickness
 const pens = JSON.parse(localStorage.getItem('pens') || '{}'), start = { highlighter: ['#D2A748', 1], brush: ['#A9553F', 1], marker: ['#4F7384', 1] };
 const remember = () => { pens[ed.tool] = [ed.color, ed.width]; localStorage.setItem('pens', JSON.stringify(pens)); };
-function tool(t) {
-  if (t === 'image') return guard(addPictures);
+function tool(t, keep) {
+  if (t === 'image') return /Android/i.test(navigator.userAgent) ? show(open === 'image' ? '' : 'image') : guard(() => addPictures());
+  if (t === 'script' && localStorage.getItem('reader') !== 'yes') return askReader();
   if (t === 'stickers') return show(open === 'stickers' ? '' : 'stickers');
   ed.setTool(t); const p = pens[t] || start[t] || (t === 'move' || t === 'eraser' ? null : ['#2F4A3A', 1]);
-  if (p) [ed.color, ed.width] = p;
+  if (p) [ed.color, ed.width] = p; if (keep) ed.color = keep;
   show(''); fonts(null); marks();
 }
-async function addPictures() {
-  const files = await pick('image/*', true), { shrink } = await import('./pdf.js');
+function askReader() {
+  const d = $('#menu'); d.innerHTML = `<form method="dialog" class="ask"><h2>Handwriting to text</h2><p>Write in your own handwriting. When you pause, it turns into the font you picked.</p><p>To read it, Fernleaf sends what you write with this pen to Google, so it needs internet. Use the other pens for anything confidential.</p><div class="foot"><button class="ghost">Not now</button><button class="solid" id="allow">Turn on</button></div></form>`;
+  d.onclick = (e) => { if (e.target.id === 'allow') { localStorage.setItem('reader', 'yes'); tool('script'); } }; d.showModal();
+}
+// Android shows the camera for anything marked as a picture, so "Files" opens the file list instead
+async function fromFiles() {
+  if (window.showOpenFilePicker) { try { return await Promise.all((await window.showOpenFilePicker({ multiple: true, types: [{ description: 'Pictures', accept: { 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'] } }] })).map((h) => h.getFile())); } catch (e) { if (e.name === 'AbortError') return []; } }
+  return (await pick('application/octet-stream,.png,.jpg,.jpeg,.webp,.gif,.svg', true)).filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name));
+}
+async function addPictures(files) {
+  files = files || await pick('image/*', true); const { shrink } = await import('./pdf.js');
   for (const f of files) { const s = await shrink(f), id = await db.putBlob(s.blob); ed.addPicture('image', id, f.name, 340, s.h / s.w); }
 }
+let fontFor = null, peek;
+const pt = (px) => Math.round(px * 7.5) / 10;
+const curFont = () => fontFor || (ed.near && ed.page && ed.page.items.find((q) => q.id === ed.near)) || ed.font;
 function fonts(i) {
-  const on = ed.tool === 'text' || !!i, f = i || ed.font, bar = $('#fonts'); bar.hidden = !on || !book;
-  if (!on) return;
-  bar.innerHTML = `<div class="sizes"><button data-size="-1" aria-label="Smaller text">A</button><button data-size="1" aria-label="Larger text">A</button></div><div class="list">${FONTS.map((x) => `<button data-font="${x[1]}" aria-pressed="${x[1] === f.font}" style="font-family:'${x[1]}'">${x[0]}</button>`).join('')}</div>`;
-  const cur = $('[aria-pressed=true]', bar); if (cur) { const l = $('.list', bar); l.scrollLeft = cur.offsetLeft - l.offsetLeft - 60; }
+  const on = ed.tool === 'text' || ed.tool === 'script' || !!i, bar = $('#fonts'); fontFor = i || null; bar.hidden = !on || !book;
+  if (!on) { if (open === 'font' || open === 'size') show(''); return; }
+  const f = curFont(), lang = localStorage.getItem('lang') || 'en';
+  bar.innerHTML = `<button data-open="font" aria-expanded="${open === 'font'}" aria-label="Font: ${esc(f.font)}"><span style="font-family:'${esc(f.font)}'">${esc(f.font)}</span>${svg(I.down)}</button><span class="size"><input id="pt" inputmode="decimal" aria-label="Font size in points" value="${pt(f.size)}" autocomplete="off"><button data-open="size" aria-expanded="${open === 'size'}" aria-label="Font sizes">${svg(I.down)}</button></span>${ed.tool === 'script' ? `<label class="lang">${svg(I.down)}<select id="lang" aria-label="Language you write in">${LANGS.map((l) => `<option value="${l[0]}" ${l[0] === lang ? 'selected' : ''}>${l[1]}</option>`).join('')}</select></label>` : ''}`;
+}
+function restyle(c) { ed.font = { ...ed.font, ...c }; if (!ed.restyle(c)) fonts(fontFor); }
+function setPoints(v) { const n = parseFloat(String(v).replace(',', '.')); if (n >= 1 && n <= 1000) restyle({ size: n * 4 / 3 }); else fonts(fontFor); }
+function sizeList() { const now = pt(curFont().size), b = $('#sizebox'); b.innerHTML = POINTS.map((p) => `<button data-pt="${p}" aria-pressed="${p === now}">${p}</button>`).join(''); const c = $('[aria-pressed=true]', b); if (c) b.scrollTop = c.offsetTop - 120; }
+async function fontList() {
+  const b = $('#fontbox'), now = curFont().font;
+  b.innerHTML = `<label class="search">${svg(I.find)}<input id="fq" type="search" placeholder="Search Google Fonts" aria-label="Search fonts" autocomplete="off"></label><div class="rows"></div>`;
+  let all = {}; try { all = await type.google(); } catch (e) { /* the saved fonts are still listed */ }
+  const KIND = [['handwriting', 'Handwriting'], ['display', 'Decorative'], ['serif', 'Classic'], ['sans-serif', 'Clean'], ['monospace', 'Typewriter']], rows = $('.rows', b);
+  if (peek) peek.disconnect();
+  peek = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { peek.unobserve(e.target); type.preview(e.target.dataset.add).then((f) => { if (f) $('span', e.target).style.fontFamily = '"' + f + '"'; }); } }), { root: rows, rootMargin: '120px' });
+  const draw = () => {
+    const q = $('#fq').value.trim().toLowerCase(), add = type.added(), mine = [...add, ...FONTS], hit = (n) => !q || n.toLowerCase().includes(q), own = mine.filter(hit);
+    let html = own.length ? '<h3>Your fonts</h3>' + own.map((n) => `<div class="fr"><button data-font="${esc(n)}" aria-pressed="${n === now}"><span style="font-family:'${esc(n)}'">${esc(n)}</span></button>${add.includes(n) ? `<button class="drop" data-unfont="${esc(n)}" aria-label="Remove ${esc(n)}">${svg(I.x)}</button>` : ''}</div>`).join('') : '', any = own.length > 0;
+    for (const [k, t] of KIND) {
+      const l = (all[k] || []).filter((n) => hit(n) && !mine.includes(n.split(':')[0])); if (!l.length) continue; any = true;
+      html += `<h3>${t} <small>Google Fonts</small></h3>` + l.map((n) => `<div class="fr"><button data-add="${esc(n)}"><span>${esc(n.split(':')[0])}</span>${svg(I.plus)}</button></div>`).join('');
+    }
+    rows.innerHTML = any ? html : '<p class="quiet">No font with that name.</p>'; rows.scrollTop = 0; $$('[data-add]', rows).forEach((x) => peek.observe(x));
+  };
+  $('#fq').oninput = draw; draw();
 }
 async function show(name) {
   if (open === name && !name) return;
-  open = name; $('#pagebox').hidden = name !== 'page'; $('#tray').hidden = name !== 'stickers'; $('#pdfbox').hidden = name !== 'pdf'; $('#pagesbox').hidden = name !== 'pages';
+  open = name; for (const n of ['font', 'size', 'image']) $('#' + n + 'box').hidden = name !== n;
+  $('#colour').hidden = name !== 'colour'; $('#pagebox').hidden = name !== 'page'; $('#tray').hidden = name !== 'stickers'; $('#pdfbox').hidden = name !== 'pdf'; $('#pagesbox').hidden = name !== 'pages';
   $$('[data-open]').forEach((b) => b.setAttribute('aria-expanded', b.dataset.open === name)); marks();
-  if (name === 'page') pageBoxUI(); if (name === 'stickers') await tray();
+  if (name === 'page') pageBoxUI(); if (name === 'font') await fontList(); if (name === 'size') sizeList(); if (name === 'stickers') await tray();
 }
+let set = 'all';
 async function tray() {
-  const mine = await db.all('stickers');
-  $('#tray').innerHTML = `<div class="head"><h2>Stickers</h2><button class="ghost small" id="addsticker">${svg(I.plus)}Add yours</button></div><div class="grid">${mine.map((m) => `<span class="mine"><button data-own="${m.id}" aria-label="Add ${esc(m.name)}"><img alt=""></button><button class="drop" data-forget="${m.id}" aria-label="Remove ${esc(m.name)} from your stickers">${svg(I.x)}</button></span>`).join('')}${STICKERS.map((s) => `<button data-sticker="${s[0]}" aria-label="Add ${s[1]}"><img src="${sticker(s[0])}" alt=""></button>`).join('')}</div>`;
-  for (const m of mine) db.blobUrl(m.blob).then((u) => { const e = $(`[data-own="${m.id}"] img`); if (e) e.src = u; });
+  const mine = await db.all('stickers'), own = set === 'all' || set === 'mine' ? mine : [], list = STICKERS.filter((s) => set === 'all' || s[3] === set);
+  $('#tray').innerHTML = `<div class="head"><h2>Stickers</h2><button class="ghost small" id="addsticker">${svg(I.plus)}Add yours</button></div><div class="sets">${STICKER_SETS.map((t) => `<button data-set="${t[0]}" aria-pressed="${t[0] === set}">${t[1]}</button>`).join('')}</div><div class="grid">${own.map((m) => `<span class="mine"><button data-own="${m.id}" aria-label="Add ${esc(m.name)}"><img alt=""></button><button class="drop" data-forget="${m.id}" aria-label="Remove ${esc(m.name)} from your stickers">${svg(I.x)}</button></span>`).join('')}${list.map((s) => `<button data-sticker="${s[0]}" aria-label="Add ${s[1]}"><img src="${sticker(s[0])}" alt="" loading="lazy"></button>`).join('')}</div>${set === 'mine' && !mine.length ? '<p class="quiet">Tap “Add yours” to keep your own stickers here.</p>' : ''}`;
+  const on = $('.sets [aria-pressed=true]'); on.parentNode.scrollLeft = on.offsetLeft - 60;
+  for (const m of own) db.blobUrl(m.blob).then((u) => { const e = $(`[data-own="${m.id}"] img`); if (e) e.src = u; });
 }
 const ratio = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok((i.naturalHeight / i.naturalWidth) || 1); i.onerror = () => ok(1); i.src = src; });
 function pageBoxUI() {
@@ -272,27 +344,32 @@ $('#sound').onclick = () => { sound.setOn(!sound.on); soundIcon(); toast(sound.o
 $('#count').onclick = () => ed.fit(); $('#prev').onclick = () => turn(index - 1); $('#next').onclick = () => turn(index + 1); $('#addpage').onclick = () => guard(addPage); $('#droppage').onclick = () => guard(dropPage);
 $('#bar').addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) { if (b.dataset.open === 'pdf' && pages.length === 1) guard(() => savePdf('all')); else show(open === b.dataset.open ? '' : b.dataset.open); } });
 $('#pdfbox').onclick = (e) => { const b = e.target.closest('button'); if (b) guard(() => savePdf(b.dataset.pdf)); };
-// keeps the keyboard up while the font, size or colour of a text box is changed
-for (const q of ['#rail', '#fonts']) $(q).addEventListener('pointerdown', (e) => { if (document.activeElement && document.activeElement.tagName === 'TEXTAREA' && e.target.closest('[data-font],[data-size],[data-ink]')) e.preventDefault(); });
-$('#rail').addEventListener('mousedown', (e) => { if (e.target.closest('[data-ink]')) e.preventDefault(); }); $('#fonts').addEventListener('mousedown', (e) => e.preventDefault());
+$('#imagebox').innerHTML = '<button data-from="photos">Photos</button><button data-from="files">Files</button>';
+$('#imagebox').onclick = (e) => { const b = e.target.closest('button'); if (b) { show(''); guard(async () => addPictures(b.dataset.from === 'files' ? await fromFiles() : null)); } };
 $('#rail').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return; const s = b.dataset;
   if (s.tool) tool(s.tool);
   if (s.width) { ed.width = +s.width; remember(); marks(); }
-  if (s.ink) { ed.color = s.ink; ed.restyle({ color: s.ink }); if (ed.tool !== 'move') remember(); marks(); }
+  if (s.ink) paintWith(s.ink, true);
+  if ('more' in s) show(open === 'colour' ? '' : 'colour');
   if (b.id === 'side') { document.body.dataset.side = document.body.dataset.side === 'right' ? 'left' : 'right'; localStorage.setItem('side', document.body.dataset.side); marks(); if (!ed.moved) ed.fit(); }
 });
-$('#rail').addEventListener('input', (e) => { if (e.target.id === 'custom') { localStorage.setItem('custom', e.target.value); ed.color = e.target.value; ed.restyle({ color: ed.color }); if (ed.tool !== 'move') remember(); marks(); } });
-$('#fonts').onclick = (e) => {
-  const b = e.target.closest('button'); if (!b) return; let c;
-  const a = document.activeElement, id = a && a.tagName === 'TEXTAREA' ? a.parentNode.dataset.id : ed.sel, cur = (id && ed.page.items.find((i) => i.id === id)) || ed.font;
-  if (b.dataset.font) c = { font: b.dataset.font }; else c = { size: Math.max(12, Math.min(160, Math.round(cur.size * (b.dataset.size > 0 ? 1.15 : 1 / 1.15)))) };
-  if (b.dataset.font && !cur.id) c.size = FONTS.find((f) => f[1] === c.font)[2];
-  ed.font = { ...ed.font, ...c }; if (!ed.restyle(c)) fonts(null);
+$('#colour').addEventListener('click', (e) => { const b = e.target.closest('[data-ink]'); if (b) paintWith(b.dataset.ink, true); });
+$('#fonts').onclick = (e) => { const b = e.target.closest('[data-open]'); if (b) { const n = b.dataset.open; show(open === n ? '' : n); } };
+$('#fonts').addEventListener('change', (e) => { if (e.target.id === 'pt') setPoints(e.target.value); if (e.target.id === 'lang') localStorage.setItem('lang', e.target.value); });
+$('#fonts').addEventListener('focusin', (e) => { if (e.target.id === 'pt') setTimeout(() => e.target.select(), 0); });
+$('#fonts').addEventListener('keydown', (e) => { if (e.target.id === 'pt' && e.key === 'Enter') e.target.blur(); });
+$('#sizebox').onclick = (e) => { const b = e.target.closest('button'); if (b) { show(''); setPoints(b.dataset.pt); } };
+$('#fontbox').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return; const s = b.dataset;
+  if (s.font) { show(''); restyle({ font: s.font }); }
+  if (s.unfont) guard(async () => { await type.forget(s.unfont); await fontList(); });
+  if (s.add) guard(async () => { b.disabled = true; try { const n = await type.add(s.add); show(''); restyle({ font: n }); toast(n + ' added to your fonts'); } finally { b.disabled = false; } });
 };
 $('#pagebox').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; $('#toast').hidden = true; const s = b.dataset; ed.setPage(s.size ? { size: s.size } : s.paper ? { paper: s.paper } : { landscape: !!s.turn }); $('#sizename').textContent = sizeName(pages[index]); pageBoxUI(); };
 $('#tray').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.set) { set = b.dataset.set; return tray(); }
   if (b.id === 'addsticker') return guard(async () => { const files = await pick('image/*', true), { shrink } = await import('./pdf.js'); for (const f of files) { const s = await shrink(f, 1000); await db.put('stickers', { id: db.uid(), name: f.name.replace(/\.[^.]+$/, ''), blob: await db.putBlob(s.blob), ratio: s.h / s.w, updated: Date.now() }); } await tray(); });
   if (b.dataset.forget) return guard(async () => { await db.del('stickers', b.dataset.forget); await tray(); });
   guard(async () => {
@@ -318,6 +395,6 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('paste', (e) => { const f = book && !e.target.matches('textarea,input') && [...(e.clipboardData ? e.clipboardData.files : [])].find((x) => x.type.startsWith('image/')); if (f) guard(async () => { const { shrink } = await import('./pdf.js'), s = await shrink(f); ed.addPicture('image', await db.putBlob(s.blob), 'Pasted picture', 340, s.h / s.w); }); });
 addEventListener('hashchange', () => guard(route)); document.addEventListener('gesturestart', (e) => e.preventDefault());
-guard(route);
+type.start().catch(() => {}).then(() => guard(route));
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 window.fernleaf = { ed, flush, pages: () => pages };

@@ -2,15 +2,18 @@
 // and deletions are kept as marks, so a later sync can merge devices safely.
 let dbp;
 const open = () => dbp || (dbp = new Promise((ok, no) => {
-  const r = indexedDB.open('fernleaf', 1);
-  r.onupgradeneeded = () => {
+  const r = indexedDB.open('fernleaf', 2);
+  r.onupgradeneeded = (e) => {
     const d = r.result;
+    if (e.oldVersion < 2) d.createObjectStore('fonts', { keyPath: 'id' });
+    if (e.oldVersion > 0) return;
     d.createObjectStore('notebooks', { keyPath: 'id' });
     d.createObjectStore('pages', { keyPath: 'id' }).createIndex('nb', 'nb');
     d.createObjectStore('blobs', { keyPath: 'id' });
     d.createObjectStore('stickers', { keyPath: 'id' });
   };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); location.reload(); }; ok(r.result); };
+  r.onblocked = () => no(new Error('Close other Fernleaf windows, then open it again.'));
   r.onerror = () => no(r.error);
 }));
 const run = async (store, mode, fn) => {

@@ -64,7 +64,7 @@ export function drawStroke(ctx, s, live) {
 }
 
 const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
-function wrap(ctx, text, width) {
+export function wrap(ctx, text, width) {
   const lines = [];
   for (const para of text.split('\n')) {
     let line = '';
@@ -85,7 +85,7 @@ export async function drawItems(ctx, items, srcOf) {
     if (i.type === 'text') {
       const f = '"' + i.font + '"';
       await document.fonts.load(i.size + 'px ' + f, i.text || 'a');
-      ctx.font = i.size + 'px ' + f + ', sans-serif'; ctx.fillStyle = i.color; ctx.textBaseline = 'alphabetic';
+      ctx.font = i.size + 'px ' + f + ', Kalam, sans-serif'; ctx.fillStyle = i.color; ctx.textBaseline = 'alphabetic';
       const lh = i.size * 1.3, m = ctx.measureText('Hg'), up = m.fontBoundingBoxAscent || i.size * 0.9, dn = m.fontBoundingBoxDescent || i.size * 0.3;
       wrap(ctx, i.text, i.w).forEach((t, n) => ctx.fillText(t, 0, n * lh + (lh - up - dn) / 2 + up));
     } else { const im = await load(await srcOf(i)); if (im) ctx.drawImage(im, 0, 0, i.w, i.h); }

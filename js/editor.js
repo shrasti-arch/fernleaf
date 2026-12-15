@@ -1,4 +1,4 @@
-import { drawStroke, bounds, contentBox } from './draw.js';
+import { drawStroke, bounds, contentBox, wrap } from './draw.js';
 import { pageBox, STICKERS } from './data.js';
 import { blobUrl, uid } from './db.js';
 import * as sound from './sound.js';
@@ -14,7 +14,7 @@ export class Editor {
     this.world = stage.querySelector('.world'); this.sheet = stage.querySelector('.sheet'); this.holder = stage.querySelector('.items');
     [this.base, this.top] = stage.querySelectorAll('canvas'); this.hintEl = stage.querySelector('.hint');
     this.view = { x: 0, y: 0, z: 1 }; this.shown = this.view;
-    this.tool = 'pen'; this.color = '#2F4A3A'; this.width = 1; this.font = { font: 'Caveat', size: 34 };
+    this.tool = 'pen'; this.color = '#2F4A3A'; this.width = 1; this.font = { font: 'Caveat', size: 32 }; this.ink = [];
     this.fingers = new Map(); this.penSeen = localStorage.getItem('pen') === '1'; this.els = new Map();
     new ResizeObserver(() => this.measure()).observe(stage);
     stage.addEventListener('pointerdown', (e) => this.down(e));
@@ -34,7 +34,7 @@ export class Editor {
   // ---- opening a page
   async load(page) {
     this.page = page; this.past = []; this.future = []; this.live = null; this.drag = null; this.pinch = null; this.sel = null; this.moved = false;
-    this.fingers.clear();
+    this.fingers.clear(); this.ink = []; this.flow = null; this.near = null; clearTimeout(this.pause);
     this.holder.textContent = ''; this.els.clear();
     this.sheet.style.backgroundImage = ''; this.bgUrl = page.bg ? await blobUrl(page.bg) : '';
     if (this.page !== page) return;
@@ -70,7 +70,7 @@ export class Editor {
     if (!this.page) return;
     if (!this.moved && (this.box() || !this.page.strokes.length)) this.fit(); else this.redraw();
   }
-  room() { const W = this.W, side = document.body.dataset.side || 'left', r = W < 700 ? [12, 12, 72, 190] : [this.H < 660 ? 196 : 148, 24, 84, 20]; return { l: side === 'left' ? r[0] : r[1], r: side === 'left' ? r[1] : r[0], t: r[2], b: r[3] }; }
+  room() { const W = this.W, side = document.body.dataset.side || 'left', r = W < 700 ? [12, 12, 72, 190] : [this.H < 760 ? 196 : 148, 24, 84, 20]; return { l: side === 'left' ? r[0] : r[1], r: side === 'left' ? r[1] : r[0], t: r[2], b: r[3] }; }
   fit() {
     if (!this.W || !this.page) return;
     this.moved = false;
@@ -151,7 +151,8 @@ export class Editor {
     this.on.touch();
     const el = e.target.closest('.item');
     if (e.target.tagName === 'TEXTAREA' && this.tool === 'text') return;
-    if (document.activeElement && document.activeElement.tagName === 'TEXTAREA') document.activeElement.blur();
+    if (document.activeElement && document.activeElement.matches('textarea,input')) document.activeElement.blur();
+    this.near = null;
     const pen = e.pointerType === 'pen', p = this.at(e);
     if (pen) {
       if (!this.penSeen) { this.penSeen = true; localStorage.setItem('pen', '1'); }
@@ -184,10 +185,12 @@ export class Editor {
     }
     if (tool === 'move' || e.button === 1 || fingerMoves) { this.select(null); this.drag = { kind: 'pan', p, v: this.view, touch: e.pointerType === 'touch', far: tool === 'move' || e.button === 1 }; return; }
     if (tool === 'text') { this.drag = { kind: 'text', p }; return; }
+    clearTimeout(this.pause); const script = tool === 'script'; if (script) tool = 'pen';
     sound.start(tool);
     this.last = p; this.lastT = e.timeStamp; this.speed = 0;
     if (tool === 'eraser') { this.live = { gone: new Set() }; this.rub(p, p); return; }
     this.live = { t: tool, c: this.color, k: [0.6, 1, 1.9][this.width], s: pen ? 1 : 0, p: [round(p.x), round(p.y), pen ? round(e.pressure || 0.3, 100) : 0.5] };
+    this.times = script ? [e.timeStamp] : null;
     this.hintEl.hidden = true; this.paintLive();
   }
   span() { const [a, b] = [...this.fingers.values()]; return { d: Math.hypot(a.sx - b.sx, a.sy - b.sy), x: (a.sx + b.sx) / 2, y: (a.sy + b.sy) / 2, v: this.view }; }
@@ -225,6 +228,7 @@ export class Editor {
       if (far < 0.8) continue;
       if (this.live.gone) this.rub(this.last, n);
       else this.live.p.push(round(n.x), round(n.y), e.pointerType === 'pen' ? round(q.pressure || 0.3, 100) : 0.5);
+      if (this.times) this.times.push(q.timeStamp);
       this.speed = this.speed * 0.7 + 0.3 * far / Math.max(2, q.timeStamp - this.lastT); this.last = n; this.lastT = q.timeStamp;
     }
     sound.level(Math.min(1, this.speed / 1.1));
@@ -249,9 +253,44 @@ export class Editor {
     if (!cancelled || l.p.length > 9) {
       this.commit({ strokes: this.page.strokes.concat(l) }, true);
       const c = this.base.getContext('2d'); c.save(); this.space(c); drawStroke(c, l); c.restore();
+      if (this.times) { this.ink.push({ s: l, p: l.p, at: this.times }); this.times = null; }
     }
+    if (this.ink.length) this.pause = setTimeout(() => this.convert(), 800);
     if (this.liveRaf) { cancelAnimationFrame(this.liveRaf); this.liveRaf = 0; }
     this.wipe(this.top.getContext('2d'));
+  }
+  // ---- handwriting to text: reads what was written once the pen rests
+  convert(again) {
+    const ink = again || this.ink, page = this.page; if (!again) this.ink = [];
+    if (!ink.length || !page) return;
+    this.queue = (this.queue || Promise.resolve()).then(async () => {
+      const there = () => this.page === page && ink.every((q) => page.strokes.includes(q.s));
+      if (!there()) return;
+      const f = page.items.find((i) => i.id === this.flow), text = await this.on.read(ink, f ? f.text : '', () => this.convert(ink));
+      if (text && there()) this.write(ink.map((q) => q.s), text);
+    });
+  }
+  write(strokes, text) {
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (const s of strokes) for (let i = 0; i < s.p.length; i += 3) { a = Math.min(a, s.p[i]); c = Math.max(c, s.p[i]); b = Math.min(b, s.p[i + 1]); d = Math.max(d, s.p[i + 1]); }
+    const x = this.top.getContext('2d'), { font, size } = this.font, color = strokes[0].c, lh = size * 1.3, box = this.box();
+    const measure = (t) => { x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.font = size + 'px "' + font + '", Kalam, sans-serif'; const r = t.split('\n').map((l) => x.measureText(l).width); x.restore(); return r; };
+    const count = (t, w) => { x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.font = size + 'px "' + font + '", Kalam, sans-serif'; const r = wrap(x, t, w); const end = x.measureText(r[r.length - 1]).width; x.restore(); return [r.length, end]; };
+    const keep = this.page.strokes.filter((s) => !strokes.includes(s)), mid = (b + d) / 2;
+    const f = this.page.items.find((i) => i.id === this.flow);
+    let join = null;
+    if (f && f.font === font && f.size === size && f.color === color && !f.r) {
+      const end = count(f.text, f.w)[1], foot = f.y + f.h;
+      if (mid > foot - lh * 1.5 && mid < foot + lh * 0.6 && a > f.x + end - size) join = ' ';
+      else if (mid >= foot && b < foot + Math.max(lh * 2, (d - b) * 1.5) && Math.abs(a - f.x) < Math.max(size * 4, 120)) join = '\n';
+    }
+    const left = join ? f.x : a, all = join ? f.text + join + text : text, natural = Math.max(...measure(all)) + size * 0.3;
+    const edge = box ? box.x + box.w - 24 : left + 900;
+    const start = join || natural <= edge - left ? left : Math.max(box ? box.x + 24 : left, edge - natural), w = round(Math.max(size, Math.min(natural, edge - start)));
+    const n = { id: uid(), type: 'text', text: all, font, size, color, x: round(start), y: round(join ? f.y : mid - lh / 2 * text.split('\n').length), w, h: round(count(all, w)[0] * lh), r: 0 };
+    if (join) n.id = f.id;
+    this.commit({ strokes: keep, items: join ? this.page.items.map((i) => i === f ? n : i) : this.page.items.concat(n) });
+    this.flow = n.id; this.els.get(n.id).classList.add('fresh');
   }
   rub(a, b) {
     const near = 12 / this.view.z, g = this.live.gone, before = g.size, n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / near));
@@ -271,13 +310,14 @@ export class Editor {
   }
 
   // ---- images, stickers and text
-  setTool(t) { this.tool = t; this.stage.dataset.mode = t; if (t !== 'move') this.select(null); }
+  setTool(t) { if (this.ink.length) { clearTimeout(this.pause); this.convert(); } if (t !== 'text') this.near = null;
+    this.tool = t; this.stage.dataset.mode = t; if (t !== 'move') this.select(null); }
   select(id) { this.sel = id; for (const [k, el] of this.els) el.classList.toggle('sel', k === id); this.on.select(this.page && this.page.items.find((i) => i.id === id)); }
   place(i) {
     const el = this.els.get(i.id); if (!el) return;
     Object.assign(el.style, { left: i.x + 'px', top: i.y + 'px', width: i.w + 'px', height: i.h + 'px', transform: 'rotate(' + i.r + 'deg)' });
     const t = el.querySelector('textarea');
-    if (t) { Object.assign(t.style, { font: i.size + 'px/1.3 "' + i.font + '", sans-serif', color: i.color }); if (t.value !== i.text && document.activeElement !== t) t.value = i.text; }
+    if (t) { Object.assign(t.style, { font: i.size + 'px/1.3 "' + i.font + '", Kalam, sans-serif', color: i.color }); if (t.value !== i.text && document.activeElement !== t) t.value = i.text; }
   }
   renderItems() {
     const keep = new Set(this.page.items.map((i) => i.id));
@@ -320,6 +360,7 @@ export class Editor {
     t.addEventListener('blur', () => {
       const i = find(), isNew = this.fresh === id, was = isNew ? before.filter((q) => q.id !== id) : before; this.fresh = null;
       if (!i) return;
+      if (i.text.trim()) this.near = id;
       const now = i.text.trim() ? this.page.items : this.page.items.filter((q) => q !== i);
       this.page.items = was;
       const old = was.find((q) => q.id === id);
@@ -329,7 +370,7 @@ export class Editor {
     });
   }
   restyle(change) { // font, size or colour for the text being edited or selected
-    const a = document.activeElement, editing = a && a.tagName === 'TEXTAREA' && a.closest('.item'), id = editing ? editing.dataset.id : this.sel;
+    const a = document.activeElement, editing = a && a.tagName === 'TEXTAREA' && a.closest('.item'), id = editing ? editing.dataset.id : this.sel || this.near;
     const i = this.page && this.page.items.find((q) => q.id === id);
     if (!i || i.type !== 'text') return false;
     const n = { ...i, ...change }, items = this.page.items.map((q) => q === i ? n : q), t = this.els.get(id).querySelector('textarea');
