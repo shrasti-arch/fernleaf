@@ -10,6 +10,7 @@ export const STICKER_SETS = [['all', 'All'], ['p', 'Nature'], ['l', 'Little thin
 export const COVER_STICKERS = ['fern', 'butterfly', 'cosmos', 'seal', 'mushroom', 'moon', 'ticket', 'teacup', 'stamp', 'lavender', 'key', 'label', 'rose', 'sunflower', 'tulips', 'wreath', 'lemons', 'strawberries', 'bluebird', 'bee', 'moth', 'snail', 'sleepy-cat', 'airmail', 'quill-ink', 'open-book', 'book-stack', 'candle', 'pocket-watch', 'hot-air-balloon', 'camera', 'sun', 'stars'];
 export const FONTS = ['Caveat', 'Homemade Apple', 'La Belle Aurore', 'Reenie Beanie', 'Kalam', 'Special Elite', 'Sorts Mill Goudy', 'Figtree'];
 // in points, as in Word. The page itself works in pixels: 1 point is 4/3 pixels
+export const NEON = ['#FFF23A', '#B8FF3D', '#45F5B5', '#52E5FF', '#FF7BE5', '#FF9248'];
 export const POINTS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 72, 80, 96, 120, 144];
 export const COVERS = [['Moss', '#4A6350'], ['Sage', '#A9BCA3'], ['Lake', '#4F7384'], ['Night', '#38474F'], ['Petal', '#D8B9AE'], ['Wheat', '#D9C08A'], ['Rosehip', '#A04E39']];
 export const KINDS = [['journal', 'Journal', 'Journals'], ['note', 'Notes', 'Notes'], ['document', 'Work document', 'Work documents']];

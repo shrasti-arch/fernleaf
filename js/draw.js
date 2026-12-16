@@ -1,6 +1,7 @@
 import { getStroke } from '../vendor/perfect-freehand.js';
 import { pageBox } from './data.js';
-import { path as shapePath, dash, isLine } from './shapes.js';
+import { path as shapePath, dash, isLine, SOFT } from './shapes.js';
+import { drawText } from './rich.js';
 import { clipCanvas } from './crop.js';
 
 // A stroke is { t: tool, c: colour, k: thickness, s: 1 if drawn with a real stylus, p: [x, y, pressure, ...] }
@@ -72,34 +73,17 @@ export function drawStroke(ctx, s, live) {
 }
 
 const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
-export function wrap(ctx, text, width) {
-  const lines = [];
-  for (const para of text.split('\n')) {
-    let line = '';
-    for (const word of para.split(/(?<= )/)) {
-      if (line && ctx.measureText((line + word).trimEnd()).width > width) { lines.push(line); line = ''; }
-      let w = word;
-      while (ctx.measureText(w.trimEnd()).width > width && w.length > 1) { let n = w.length; while (n > 1 && ctx.measureText(w.slice(0, n)).width > width) n--; lines.push(w.slice(0, n)); w = w.slice(n); }
-      line += w;
-    }
-    lines.push(line);
-  }
-  return lines;
-}
 export async function drawItems(ctx, items, srcOf) {
   for (const i of items) {
     ctx.save();
     ctx.translate(i.x + i.w / 2, i.y + i.h / 2); ctx.rotate(i.r * Math.PI / 180); ctx.translate(-i.w / 2, -i.h / 2);
     if (i.type === 'text') {
-      const f = '"' + i.font + '"';
-      await document.fonts.load(i.size + 'px ' + f, i.text || 'a');
-      ctx.font = i.size + 'px ' + f + ', Kalam, sans-serif'; ctx.fillStyle = i.color; ctx.textBaseline = 'alphabetic';
-      const lh = i.size * 1.3, m = ctx.measureText('Hg'), up = m.fontBoundingBoxAscent || i.size * 0.9, dn = m.fontBoundingBoxDescent || i.size * 0.3;
-      wrap(ctx, i.text, i.w).forEach((t, n) => ctx.fillText(t, 0, n * lh + (lh - up - dn) / 2 + up));
+      const fonts = new Set([i.font, ...(i.runs || []).map((q) => q[1].f).filter(Boolean)]); for (const f of fonts) await document.fonts.load(i.size + 'px "' + f + '"', i.text || 'a');
+      drawText(ctx, i);
     } else if (i.type === 'shape') {
-      const p = new Path2D(shapePath(i.shape, i.w, i.h, i.sw)); ctx.fillStyle = ctx.strokeStyle = i.color; ctx.lineWidth = i.sw; ctx.lineCap = ctx.lineJoin = 'round'; ctx.setLineDash(dash(i.shape, i.sw));
-      if (!isLine(i.shape) && i.fill !== 'none') { ctx.globalAlpha = i.fill === 'soft' ? 0.24 : 1; ctx.fill(p); ctx.globalAlpha = 1; }
-      ctx.stroke(p);
+      const p = new Path2D(shapePath(i.shape, i.w, i.h, i.sw)); ctx.fillStyle = i.fc || i.color; ctx.strokeStyle = i.color; ctx.lineWidth = i.sw; ctx.lineCap = ctx.lineJoin = 'round'; ctx.setLineDash(dash(i.shape, i.sw));
+      if (!isLine(i.shape) && i.fill !== 'none') { ctx.globalAlpha = i.fill === 'soft' ? SOFT : 1; ctx.fill(p); ctx.globalAlpha = 1; }
+      if (!i.bare) ctx.stroke(p);
     } else {
       const im = await load(await srcOf(i)), c = i.crop;
       if (im) { clipCanvas(ctx, c, i.w, i.h); if (c) { const W = im.naturalWidth, H = im.naturalHeight; ctx.drawImage(im, c.x * W, c.y * H, c.w * W, c.h * H, 0, 0, i.w, i.h); } else ctx.drawImage(im, 0, 0, i.w, i.h); }

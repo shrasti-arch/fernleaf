@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { THICK, EDGE, INKS, SIZES, PAPERS, STICKERS, STICKER_SETS, COVER_STICKERS, FONTS, POINTS, COVERS, KINDS } from './data.js';
+import { THICK, EDGE, INKS, NEON, SIZES, PAPERS, STICKERS, STICKER_SETS, COVER_STICKERS, FONTS, POINTS, COVERS, KINDS } from './data.js';
 import { Editor, srcOf } from './editor.js';
 import * as sound from './sound.js';
 import * as type from './fonts.js';
@@ -254,7 +254,7 @@ async function settings() {
 // ---- writing screen
 const ed = new Editor($('#stage'), {
   change: changed, zoom: (z) => { $('#zoom').textContent = Math.round(z * 100) + '%'; }, touch: () => show(''), spill: () => toast('Some writing is outside this page. It is kept, so choose a bigger size to see it.'), tool: (t) => tool(t), hold: (i, p) => guard(() => lift(i, p)), typing: () => keyboard(), full: () => toast('This page is full. Add a new page, or make the words smaller.'),
-  select: (i) => { fonts(i && i.type === 'text' ? i : null); tools(i); },
+  select: (i) => { const c = i && i.color && ed.tool === 'move' && (i.type === 'text' ? ed.style().color : i.color); if (c && ed.color !== c) { ed.color = c; marks(); } fonts(i && i.type === 'text' ? i : null); tools(i); },
   async read(strokes, before, again) {
     try { const t = await read(strokes, localStorage.getItem('lang') || 'en', before); if (!t) toast('That could not be read, so your handwriting is kept.'); return t; }
     catch (e) { toast(navigator.onLine ? 'The handwriting reader did not answer. Your handwriting is kept.' : 'This needs internet. Your handwriting is kept.', 'Try again', again); return ''; }
@@ -268,33 +268,53 @@ function rail() {
   <div id="wheel"></div><div class="inks"></div></div><hr class="wide">
   <button id="side">${svg(I.side)}<span></span></button>`;
   wheel = new Wheel($('#wheel'), 96, paintWith);
-  $('#colour').innerHTML = `<div class="head"><h2>Colour</h2><label class="hex">Code<input id="hex" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="characters"></label></div><div id="bigwheel"></div><div class="inks"></div>${window.EyeDropper ? `<button class="ghost small" id="dropper">${svg('<path d="M3 17l1-4 7-7 3 3-7 7zM10 5l2-2a1.8 1.8 0 0 1 3 0l2 2a1.8 1.8 0 0 1 0 3l-2 2z"/>')}Pick from screen</button>` : ''}`;
-  big = new Wheel($('#bigwheel'), 236, paintWith);
-  $('#hex').onchange = (e) => { const v = e.target.value.replace(/[^0-9a-f]/gi, ''); e.target.blur(); if (v.length === 3 || v.length === 6) paintWith('#' + (v.length === 3 ? [...v].map((c) => c + c).join('') : v).toUpperCase(), true); else marks(); };
-  if ($('#dropper')) $('#dropper').onclick = () => new window.EyeDropper().open().then((r) => { const h = r.sRGBHex; paintWith((h[0] === '#' ? h : '#' + h.match(/\d+/g).slice(0, 3).map((n) => (+n).toString(16).padStart(2, '0')).join('')).toUpperCase(), true); }).catch(() => {});
+  $('#colour').innerHTML = `<div class="head"><h2>Colour</h2><label class="hex">Code<input id="hex" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="characters"></label></div><div class="aims"></div><div id="bigwheel"></div><div class="inks neon" aria-label="Fluorescent colours">${NEON.map((c) => `<button data-ink="${c}" aria-label="Fluorescent ${c}"><i style="background:${c}"></i></button>`).join('')}</div><div class="inks mine"></div>${window.EyeDropper ? `<button class="ghost small" id="dropper">${svg('<path d="M3 17l1-4 7-7 3 3-7 7zM10 5l2-2a1.8 1.8 0 0 1 3 0l2 2a1.8 1.8 0 0 1 0 3l-2 2z"/>')}Pick from screen</button>` : ''}`;
+  big = new Wheel($('#bigwheel'), 236, pour);
+  $('#hex').onchange = (e) => { const v = e.target.value.replace(/[^0-9a-f]/gi, ''); e.target.blur(); if (v.length === 3 || v.length === 6) pour('#' + (v.length === 3 ? [...v].map((c) => c + c).join('') : v).toUpperCase(), true); else marks(); };
+  if ($('#dropper')) $('#dropper').onclick = () => new window.EyeDropper().open().then((r) => { const h = r.sRGBHex; pour((h[0] === '#' ? h : '#' + h.match(/\d+/g).slice(0, 3).map((n) => (+n).toString(16).padStart(2, '0')).join('')).toUpperCase(), true); }).catch(() => {});
   swatches(); marks();
 }
 // the last colours used stay within reach
 function swatches() {
   const one = (c) => `<button data-ink="${c}" aria-label="Colour ${c}"><i style="background:${c}"></i></button>`;
   $('#rail .inks').innerHTML = recent.slice(0, 5).map(one).join('') + '<button data-more aria-label="Bigger colour wheel"><i class="wheel"></i></button>';
-  $('#colour .inks').innerHTML = recent.map(one).join('');
+  $('#colour .mine').innerHTML = recent.map(one).join('');
 }
 function paintWith(c, done) {
   if (ed.tool === 'eraser') tool('pen', c);
-  ed.color = c;
+  ed.color = c; if (!done) ed.tint(c);
   if (done) {
     ed.restyle({ color: c }); if (ed.tool !== 'move') remember();
-    if (!recent.includes(c)) { recent = [c, ...recent].slice(0, 12); localStorage.setItem('recent', JSON.stringify(recent)); swatches(); }
+    keepColour(c); fonts(fontFor); if (held) tools(held); else if (ed.tool === 'shape') tools(null);
   }
   marks();
 }
+// what the big colour panel is colouring just now
+const AIMS = { ink: 'Colour', text: 'Text colour', mark: 'Highlight', line: 'Line colour', fill: 'Fill colour' };
+let aim = 'ink', marker = '#FFF23A', filler = JSON.parse(localStorage.getItem('filler') || 'null') || '#FFF23A';
+const shapeNow = () => (held && held.type === 'shape' ? held : ed.tool === 'shape' ? ed.shape : null);
+const aimed = () => { const s = shapeNow(); return aim === 'mark' ? ed.style().h || marker : aim === 'fill' ? (s && s.fill !== 'none' && (s.fc || s.color || ink())) || filler : ink(); };
+function fillWith(how) { // filling, see-through or not, and whether the outline shows
+  ed.shape = { ...ed.shape, ...how }; if (held && held.type === 'shape') ed.change(held.id, how); else tools(null); aims();
+}
+function pour(c, done) {
+  if (aim === 'mark') { if (done) { marker = c; ed.restyle({ h: c }); fonts(fontFor); keepColour(c); } else return; }
+  else if (aim === 'fill') { const s = shapeNow(); filler = c; if (!done) { const p = held && document.querySelector('.item.sel .shape path'); if (p) { p.setAttribute('fill', c); if (held.fill === 'none') p.setAttribute('fill-opacity', 1); } return; } localStorage.setItem('filler', JSON.stringify(c)); fillWith({ fc: c, fill: s && s.fill === 'soft' ? 'soft' : 'solid' }); keepColour(c); }
+  else { if (aim === 'line' && done && shapeNow() && shapeNow().bare) fillWith({ bare: undefined }); return paintWith(c, done); }
+  marks();
+}
+function keepColour(c) { if (!recent.includes(c) && !NEON.includes(c)) { recent = [c, ...recent].slice(0, 12); localStorage.setItem('recent', JSON.stringify(recent)); swatches(); } }
+function aims() { // the extra choices for a highlight or a filling
+  const s = shapeNow(), b = (k, t, on) => `<button data-aim="${k}" aria-pressed="${!!on}">${t}</button>`; $('#colour h2').textContent = AIMS[aim];
+  $('#colour .aims').innerHTML = aim === 'mark' ? b('nomark', 'No highlight', !ed.style().h) : aim === 'fill' && s ? b('none', 'No fill', s.fill === 'none') + b('soft', 'See-through', s.fill === 'soft') + b('solid', 'Solid', s.fill === 'solid') : aim === 'line' && s && !isLine(s.shape) ? b('bare', 'No line', s.bare) : '';
+}
+function openColour(what, up) { const same = open === 'colour' && aim === what; aim = what; $('#colour').classList.toggle('up', up); if (open === 'colour' && !same) { aims(); marks(); } else show(same ? '' : 'colour'); }
 function marks() {
   document.documentElement.style.setProperty('--ink', ink());
   $$('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === ed.tool || (['stickers', 'image'].includes(b.dataset.tool) && open === b.dataset.tool)));
   $$('[data-width]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.width === ed.width));
-  $$('[data-ink]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.ink === ink()));
-  if (big) { if (!wheel.held) wheel.set(ink()); if (!big.held) big.set(ink()); if (document.activeElement !== $('#hex')) $('#hex').value = ink(); }
+  const now = aimed(); $$('#rail [data-ink]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.ink === ink())); $$('#colour [data-ink]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.ink === now));
+  if (big) { if (!wheel.held) wheel.set(ink()); if (!big.held) big.set(now); if (document.activeElement !== $('#hex')) $('#hex').value = now; }
   $('#side span').textContent = document.body.dataset.side === 'right' ? 'To left' : 'To right';
 }
 // each pen remembers its own colour and thickness
@@ -307,7 +327,7 @@ function tool(t, keep) {
   if (t === 'stickers') return show(open === 'stickers' ? '' : 'stickers');
   if (t === 'shape' && ed.tool === 'shape') return show(open === 'shape' ? '' : 'shape');
   ed.setTool(t); const p = pens[t] || start[t] || (t === 'move' || t === 'eraser' ? null : ['#2F4A3A', 1]);
-  if (p) [ed.color, ed.width] = p; if (keep) ed.color = keep;
+  if (p) [ed.color, ed.width] = p; if (t === 'script' && ed.words()) ed.color = ed.words().color; if (keep) ed.color = keep;
   show(t === 'shape' ? 'shape' : ''); fonts(null); tools(null); marks();
 }
 function askReader() {
@@ -329,7 +349,7 @@ let held = null;
 function tools(i) {
   held = i && i.type !== 'text' ? i : null; const b = $('#itembar'), drawing = ed.tool === 'shape', s = held && held.type === 'shape' ? held : !held && drawing ? ed.shape : null;
   b.hidden = !book || !(held || drawing); if (b.hidden) return;
-  b.innerHTML = (s && !isLine(s.shape) ? `<span class="seg">${[['none', 'Outline'], ['soft', 'Tinted'], ['solid', 'Filled']].map((f) => `<button data-fill="${f[0]}" aria-pressed="${s.fill === f[0]}">${f[1]}</button>`).join('')}</span>` : '')
+  b.innerHTML = (s && !isLine(s.shape) ? `<button data-tone="fill"><i class="dot${s.fill === 'none' ? ' off' : s.fill === 'soft' ? ' thin' : ''}" style="--c:${s.fc || s.color || ink()}"></i>Fill</button>` : '') + (s ? `<button data-tone="line"><i class="dot ring${s.bare ? ' off' : ''}" style="--c:${s.color || ink()}"></i>Line</button>` : '')
     + (drawing && !held ? '<span class="say">Drag on the page to draw</span>' : '')
     + (held ? (held.type !== 'shape' ? `<button data-act="crop">${svg('<path d="M6 2v12h12M2 6h12v12"/>')}Crop</button>` : '') + (held.type === 'image' ? `<button data-act="lift">${svg('<circle cx="5.500" cy="5" r="2.500"/><circle cx="5.500" cy="15" r="2.500"/><path d="M7.500 6.500L17 14M7.500 13.500L17 6"/>')}Cut out</button>` : '') + '<button data-act="copy">Copy</button><button data-act="front">To front</button><button data-act="back">To back</button>' : '');
 }
@@ -343,19 +363,20 @@ async function lift(i, p) { // an object from a picture becomes a sticker, on th
 }
 let fontFor = null, peek;
 const pt = (px) => Math.round(px * 7.5) / 10;
-const curFont = () => fontFor || (ed.near && ed.page && ed.page.items.find((q) => q.id === ed.near)) || ed.font;
+const curFont = () => ed.style();
 function fonts(i) {
   const on = ed.tool === 'text' || ed.tool === 'script' || !!i, bar = $('#fonts'); fontFor = i || null; bar.hidden = !on || !book;
   if (!on) { if (open === 'font' || open === 'size') show(''); return; }
   const f = curFont(), lang = localStorage.getItem('lang') || 'en';
-  bar.innerHTML = `<button data-open="font" aria-expanded="${open === 'font'}" aria-label="Font: ${esc(f.font)}"><span style="font-family:'${esc(f.font)}'">${esc(f.font)}</span>${svg(I.down)}</button><span class="size"><input id="pt" inputmode="decimal" aria-label="Font size in points" value="${pt(f.size)}" autocomplete="off"><button data-open="size" aria-expanded="${open === 'size'}" aria-label="Font sizes">${svg(I.down)}</button></span><span class="step"><button data-step="-1" aria-label="Smaller text">A</button><button data-step="1" aria-label="Bigger text">A</button></span>${ed.tool !== 'script' && /[^\n]\n[^\n]/.test(f.text || '') ? '<span class="keys"><button data-key="join" title="Let the lines fill the box">Join lines</button></span>' : ''}${ed.tool === 'script' ? `<label class="lang">${svg(I.down)}<select id="lang" aria-label="Language you write in">${LANGS.map((l) => `<option value="${l[0]}" ${l[0] === lang ? 'selected' : ''}>${l[1]}</option>`).join('')}</select></label><span class="keys"><button data-key="back" aria-label="Erase the last word" title="Erase the last word">${svg('<path d="M7.500 4.500H17v11H7.500L2.500 10zM10 8l4 4M14 8l-4 4"/>')}</button><button data-key="enter" title="Next line">${svg('<path d="M16 4.500V11H4.500M8 7.500L4.500 11 8 14.500"/>')}Enter</button><button data-key="spot" title="Start somewhere else on the page">New spot</button></span>` : ''}`;
+  const html = `<button data-open="font" aria-expanded="${open === 'font'}" aria-label="Font: ${esc(f.font)}"><span style="font-family:'${esc(f.font)}'">${esc(f.font)}</span>${svg(I.down)}</button><span class="size"><input id="pt" inputmode="decimal" aria-label="Font size in points" value="${pt(f.size)}" autocomplete="off"><button data-open="size" aria-expanded="${open === 'size'}" aria-label="Font sizes">${svg(I.down)}</button></span><span class="step"><button data-step="-1" aria-label="Smaller text">A</button><button data-step="1" aria-label="Bigger text">A</button></span>${ed.tool !== 'script' && /[^\n]\n[^\n]/.test(f.text || '') ? '<span class="keys"><button data-key="join" title="Let the lines fill the box">Join lines</button></span>' : ''}${ed.tool === 'script' ? `<label class="lang">${svg(I.down)}<select id="lang" aria-label="Language you write in">${LANGS.map((l) => `<option value="${l[0]}" ${l[0] === lang ? 'selected' : ''}>${l[1]}</option>`).join('')}</select></label><span class="keys"><button data-key="back" aria-label="Erase the last word" title="Erase the last word">${svg('<path d="M7.500 4.500H17v11H7.500L2.500 10zM10 8l4 4M14 8l-4 4"/>')}</button><button data-key="enter" title="Next line">${svg('<path d="M16 4.500V11H4.500M8 7.500L4.500 11 8 14.500"/>')}Enter</button><button data-key="spot" title="Start somewhere else on the page">New spot</button></span>` : ''}<span class="fmt">${[['b', 'Bold', '<b>B</b>'], ['i', 'Italic', '<em>I</em>'], ['u', 'Underline', '<u>U</u>'], ['s', 'Strike through', '<s>S</s>']].map((k) => `<button data-fmt="${k[0]}" aria-label="${k[1]}" title="${k[1]}" aria-pressed="${!!f[k[0]]}">${k[2]}</button>`).join('')}<button class="tint" data-open="colour" data-for="text" aria-label="Text colour" title="Text colour"><span>A</span><i style="background:${f.color}"></i></button><button class="tint" data-open="colour" data-for="mark" aria-label="Highlight" title="Highlight"><span class="mk" style="background:${f.h || 'transparent'}">ab</span><i style="background:${f.h || marker}"></i></button>${[['l', 'Left', 'M3 5h14M3 10h8M3 15h11'], ['c', 'Centre', 'M3 5h14M6 10h8M4.500 15h11'], ['r', 'Right', 'M3 5h14M9 10h8M6 15h11']].map((k) => `<button data-fmt="al" data-v="${k[0]}" aria-label="Align ${k[1]}" title="Align ${k[1]}" aria-pressed="${f.al === k[0]}">${svg(`<path d="${k[2]}"/>`)}</button>`).join('')}<button data-fmt="list" data-v="dot" aria-label="Bullet list" title="Bullet list">${svg('<path d="M8 5h9M8 10h9M8 15h9M3.500 5h.01M3.500 10h.01M3.500 15h.01"/>')}</button><button data-fmt="list" data-v="num" aria-label="Numbered list" title="Numbered list">${svg('<path d="M9 5h8M9 10h8M9 15h8M3 3.800l1.200-.8v4M2.800 12.200c.5-1.200 2.300-.9 2.100.3-.1.8-1.400 1.500-2.100 2.500h2.400"/>')}</button></span>`;
+  if (bar.kept !== html || !bar.firstChild) { bar.innerHTML = html; bar.kept = html; } document.body.style.setProperty('--fh', bar.offsetHeight + 'px');
 }
 function keyboard() { // lifts the page and the font bar clear of the on-screen keyboard
-  const v = window.visualViewport; if (!v || !book) return; const k = innerHeight - v.height - v.offsetTop, up = k > 120 && v.scale < 1.05 && document.activeElement && document.activeElement.tagName === 'TEXTAREA';
+  const v = window.visualViewport; if (!v || !book) return; const k = innerHeight - v.height - v.offsetTop, up = k > 120 && v.scale < 1.05 && document.activeElement && document.activeElement.classList.contains('txt');
   document.body.toggleAttribute('data-keys', !!up); document.body.style.setProperty('--k', (up ? Math.round(k) : 0) + 'px'); ed.above(up ? v.offsetTop + v.height - $('#fonts').offsetHeight - 34 : 0);
 }
 const KEYS = { join: () => { const i = curFont(); if (i.id) ed.joinLines(i.id); }, back: () => ed.backspace(), enter: () => ed.enter(), spot: () => { ed.newSpot(); toast('Now write where the new words should start.'); } };
-function restyle(c) { ed.font = { ...ed.font, ...c }; if (!ed.restyle(c)) fonts(fontFor); }
+function restyle(c) { ed.restyle(c); fonts(fontFor && ed.page && ed.page.items.find((q) => q.id === fontFor.id) || fontFor); }
 function setPoints(v) { const n = parseFloat(String(v).replace(',', '.')); if (n >= 1 && n <= 1000) restyle({ size: n * 4 / 3 }); else fonts(fontFor); }
 function sizeList() { const now = pt(curFont().size), b = $('#sizebox'); b.innerHTML = POINTS.map((p) => `<button data-pt="${p}" aria-pressed="${p === now}">${p}</button>`).join(''); const c = $('[aria-pressed=true]', b); if (c) b.scrollTop = c.offsetTop - 120; }
 async function fontList() {
@@ -381,7 +402,7 @@ async function show(name) {
   open = name; for (const n of ['font', 'size', 'image', 'shape']) $('#' + n + 'box').hidden = name !== n;
   $('#colour').hidden = name !== 'colour'; $('#pagebox').hidden = name !== 'page'; $('#tray').hidden = name !== 'stickers'; $('#pdfbox').hidden = name !== 'pdf'; $('#pagesbox').hidden = name !== 'pages';
   $$('[data-open]').forEach((b) => b.setAttribute('aria-expanded', b.dataset.open === name)); marks();
-  if (name === 'page') pageBoxUI(); if (name === 'font') await fontList(); if (name === 'size') sizeList(); if (name === 'shape') shapeBox(); if (name === 'stickers') await tray();
+  if (name === 'page') pageBoxUI(); if (name === 'font') await fontList(); if (name === 'size') sizeList(); if (name === 'colour') { aims(); marks(); } if (name === 'shape') shapeBox(); if (name === 'stickers') await tray();
 }
 let set = 'all';
 async function tray() {
@@ -398,7 +419,7 @@ function pageBoxUI() {
 }
 const sizeName = (p) => p.size === 'Infinite' ? 'Infinite canvas' : p.size === 'PDF' ? 'Document' : p.size + (p.landscape ? ' landscape' : '');
 async function turn(n) {
-  if (document.activeElement && document.activeElement.tagName === 'TEXTAREA') document.activeElement.blur();
+  if (document.activeElement && document.activeElement.classList.contains('txt')) document.activeElement.blur();
   await flush(); index = Math.max(0, Math.min(pages.length - 1, n)); book.at = index; show('');
   const p = pages[index]; await ed.load(p);
   counts(); $('#undo').disabled = $('#redo').disabled = true;
@@ -437,8 +458,8 @@ $('#bar').addEventListener('click', (e) => { const b = e.target.closest('[data-o
 $('#pdfbox').onclick = (e) => { const b = e.target.closest('button'); if (b) guard(() => savePdf(b.dataset.pdf)); };
 $('#shapebox').onclick = (e) => { const b = e.target.closest('button'); if (b) { ed.shape = { ...ed.shape, shape: b.dataset.shape }; show(''); tools(null); } };
 $('#itembar').onclick = (e) => {
-  const b = e.target.closest('button'); if (!b) return; const { fill, act } = b.dataset, i = held;
-  if (fill) { ed.shape = { ...ed.shape, fill }; if (i) ed.change(i.id, { fill }); else tools(null); }
+  const b = e.target.closest('button'); if (!b) return; const { act } = b.dataset, i = held;
+  if (b.dataset.tone) return openColour(b.dataset.tone, true);
   if (act === 'copy') ed.copy(i.id); if (act === 'front') ed.order(i.id, true); if (act === 'back') ed.order(i.id, false);
   if (act === 'lift') guard(() => lift(i));
   if (act === 'crop') guard(async () => { const r = await crop($('#crop'), await srcOf(i), i.crop); if (r && ed.page && ed.page.items.some((q) => q.id === i.id)) ed.cropTo(i.id, r); });
@@ -450,13 +471,20 @@ $('#rail').addEventListener('click', (e) => {
   if (s.tool) tool(s.tool);
   if (s.width) { ed.width = +s.width; if (held && held.type === 'shape') ed.change(held.id, { sw: EDGE[ed.width] }); if (ed.tool !== 'move') remember(); marks(); }
   if (s.ink) paintWith(s.ink, true);
-  if ('more' in s) show(open === 'colour' ? '' : 'colour');
+  if ('more' in s) openColour('ink', false);
   if (b.id === 'side') { document.body.dataset.side = document.body.dataset.side === 'right' ? 'left' : 'right'; localStorage.setItem('side', document.body.dataset.side); marks(); if (!ed.moved) ed.fit(); }
 });
-$('#colour').addEventListener('click', (e) => { const b = e.target.closest('[data-ink]'); if (b) paintWith(b.dataset.ink, true); });
+$('#colour').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ink],[data-aim]'); if (!b) return; const k = b.dataset.aim;
+  if (b.dataset.ink) { if ($('#colour').classList.contains('up') && aim !== 'fill') show(''); return pour(b.dataset.ink, true); }
+  if (k === 'nomark') { show(''); ed.restyle({ h: null }); return fonts(fontFor); }
+  if (k === 'bare') { const s = shapeNow(), bare = s.bare ? undefined : true; fillWith({ bare, ...(bare && s.fill === 'none' ? { fill: 'solid', fc: filler } : {}) }); } else fillWith({ fill: k, ...(k === 'none' ? { bare: undefined } : { fc: shapeNow().fc || filler }) }); marks();
+});
+// pressing a button must not close the keyboard or lose the chosen words
+for (const k of ['#fonts', '#colour', '#sizebox', '#fontbox']) $(k).addEventListener('mousedown', (e) => { if (!e.target.closest('input,select')) e.preventDefault(); });
+let soonSel; document.addEventListener('selectionchange', () => { const a = document.activeElement; if (!a || !a.classList.contains('txt') || soonSel) return; soonSel = requestAnimationFrame(() => { soonSel = 0; if (document.activeElement === a && fontFor) { fonts(fontFor); if (open === 'colour') { aims(); marks(); } } }); });
 if (window.visualViewport) for (const n of ['resize', 'scroll']) visualViewport.addEventListener(n, keyboard);
-$('#fonts').addEventListener('mousedown', (e) => { if (e.target.closest('[data-step]')) e.preventDefault(); }); // keeps the keyboard open
-$('#fonts').onclick = (e) => { const y = e.target.closest('[data-key]'); if (y) return KEYS[y.dataset.key](); const k = e.target.closest('[data-step]'); if (k) { const n = pt(curFont().size), d = n <= 14 ? 1 : n <= 40 ? 2 : 6; return setPoints(Math.max(6, (+k.dataset.step > 0 ? Math.floor(n) : Math.ceil(n)) + d * k.dataset.step)); } const b = e.target.closest('[data-open]'); if (b) { const n = b.dataset.open; show(open === n ? '' : n); } };
+$('#fonts').onclick = (e) => { const y = e.target.closest('[data-key]'); if (y) return KEYS[y.dataset.key](); const m = e.target.closest('[data-fmt]'); if (m) { const k = m.dataset.fmt, v = m.dataset.v; if (k === 'list') { if (!ed.list(v)) toast('Tap some words first, then choose a list.'); } else restyle({ [k]: v || !ed.style()[k] }); return fonts(fontFor); } const k = e.target.closest('[data-step]'); if (k) { const n = pt(curFont().size), d = n <= 14 ? 1 : n <= 40 ? 2 : 6; const to = Math.max(6, (+k.dataset.step > 0 ? Math.floor(n) : Math.ceil(n)) + d * k.dataset.step), w = ed.style(); if (w.id && !w.part && w.mixed && w.mixed.z) return restyle({ scale: to / n }); return setPoints(to); } const b = e.target.closest('[data-open]'); if (b) { const n = b.dataset.open; if (n === 'colour') return openColour(b.dataset.for, true); show(open === n ? '' : n); } };
 $('#fonts').addEventListener('change', (e) => { if (e.target.id === 'pt') setPoints(e.target.value); if (e.target.id === 'lang') localStorage.setItem('lang', e.target.value); });
 $('#fonts').addEventListener('focusin', (e) => { if (e.target.id === 'pt') setTimeout(() => e.target.select(), 0); });
 $('#fonts').addEventListener('keydown', (e) => { if (e.target.id === 'pt' && e.key === 'Enter') e.target.blur(); });
@@ -488,14 +516,14 @@ $('#chips').onclick = (e) => { const b = e.target.closest('button'); if (b) { fi
 let st; $('#search').oninput = (e) => { query = e.target.value; clearTimeout(st); st = setTimeout(shelf, 150); };
 $('#import').onclick = importDocs; $('#gear').onclick = settings; $('#cloud').onclick = cloudTap;
 addEventListener('keydown', (e) => {
-  if (!book || e.target.matches('textarea,input')) { if (e.key === 'Escape') e.target.blur(); return; }
+  if (!book || e.target.closest('.txt,input')) { if (e.key === 'Escape') e.target.blur(); return; }
   const k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey;
   if (c && k === 'z') { e.preventDefault(); (e.shiftKey ? $('#redo') : $('#undo')).click(); } else if (c && k === 'y') { e.preventDefault(); $('#redo').click(); }
   else if ((k === 'delete' || k === 'backspace') && ed.sel) { const id = ed.sel; ed.select(null); ed.commit({ items: ed.page.items.filter((i) => i.id !== id) }); }
   else if (ed.tool === 'script' && (k === 'enter' || k === 'backspace')) { e.preventDefault(); KEYS[k === 'enter' ? 'enter' : 'back'](); }
   else if (k === 'escape') { show(''); ed.select(null); }
 });
-addEventListener('paste', (e) => { const f = book && !e.target.matches('textarea,input') && [...(e.clipboardData ? e.clipboardData.files : [])].find((x) => x.type.startsWith('image/')); if (f) guard(async () => { const { shrink } = await import('./pdf.js'), s = await shrink(f); ed.addPicture('image', await db.putBlob(s.blob), 'Pasted picture', 340, s.h / s.w); }); });
+addEventListener('paste', (e) => { const f = book && !e.target.closest('.txt,input') && [...(e.clipboardData ? e.clipboardData.files : [])].find((x) => x.type.startsWith('image/')); if (f) guard(async () => { const { shrink } = await import('./pdf.js'), s = await shrink(f); ed.addPicture('image', await db.putBlob(s.blob), 'Pasted picture', 340, s.h / s.w); }); });
 addEventListener('hashchange', () => guard(route)); document.addEventListener('gesturestart', (e) => e.preventDefault());
 begin();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
